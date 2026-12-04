@@ -32,6 +32,14 @@ function canUseRelayPilot(device: {
     device.home.members.some(({ role }) => role === "OWNER");
 }
 
+function currentConnectionStatus(type: string, state: { connectionStatus: DeviceConnectionStatus; lastSeenAt: Date | null }) {
+  if (type === "TELEMETRY_SMART_PLUG" && state.connectionStatus === "ONLINE" &&
+      (!state.lastSeenAt || Date.now() - state.lastSeenAt.getTime() >= 45_000)) {
+    return "OFFLINE" as const;
+  }
+  return state.connectionStatus;
+}
+
 @Injectable()
 export class DevicesService {
   constructor(private readonly prisma: PrismaService) {}
@@ -93,6 +101,7 @@ export class DevicesService {
       state: device.state
         ? {
             ...device.state,
+            connectionStatus: currentConnectionStatus(device.type, device.state),
             voltageV: this.decimalToNumber(device.state.voltageV),
             currentA: this.decimalToNumber(device.state.currentA),
             powerW: this.decimalToNumber(device.state.powerW),
@@ -108,9 +117,6 @@ export class DevicesService {
         home: { members: { some: { userId } } },
         ...(filters.homeId ? { homeId: filters.homeId } : {}),
         ...(filters.roomId ? { roomId: filters.roomId } : {}),
-        ...(filters.connectionStatus
-          ? { state: { connectionStatus: filters.connectionStatus } }
-          : {}),
       },
       select: {
         id: true,
@@ -142,13 +148,14 @@ export class DevicesService {
       state: device.state
         ? {
             ...device.state,
+            connectionStatus: currentConnectionStatus(device.type, device.state),
             voltageV: this.decimalToNumber(device.state.voltageV),
             currentA: this.decimalToNumber(device.state.currentA),
             powerW: this.decimalToNumber(device.state.powerW),
             energyKwh: this.decimalToNumber(device.state.energyKwh),
           }
         : null,
-    }));
+    })).filter((device) => !filters.connectionStatus || device.state?.connectionStatus === filters.connectionStatus);
   }
 
   private async requireOwnedRoom(userId: string, input: DeviceRegistration) {

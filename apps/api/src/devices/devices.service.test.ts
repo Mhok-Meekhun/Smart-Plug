@@ -125,11 +125,25 @@ describe("DevicesService", () => {
               some: { userId: "3f683723-da0e-42cd-8407-4b3f524f5af3" }
             }
           },
-          homeId: "da659e0e-11fd-48f6-9cf2-e3698d00eec2",
-          state: { connectionStatus: "ONLINE" }
+          homeId: "da659e0e-11fd-48f6-9cf2-e3698d00eec2"
         }
       })
     );
+  });
+
+  it("treats stale physical devices as offline in details and filtered lists", async () => {
+    const state = { connectionStatus: "ONLINE", relayState: true, lastSeenAt: new Date(0),
+      voltageV: null, currentA: null, powerW: null, energyKwh: null };
+    const device = { id: "plug", type: "TELEMETRY_SMART_PLUG", state,
+      ratedCurrentA: { toNumber: () => 10 }, telemetry: [],
+      home: { name: "Home", timezone: "Asia/Bangkok", currency: "THB", members: [] } };
+    const service = new DevicesService({ device: {
+      findFirst: vi.fn().mockResolvedValue(device),
+      findMany: vi.fn().mockResolvedValue([device]),
+    } } as unknown as PrismaService);
+    expect((await service.getForUser("owner", "plug")).state?.connectionStatus).toBe("OFFLINE");
+    expect(await service.listForUser("owner", { connectionStatus: "ONLINE" })).toHaveLength(0);
+    expect(await service.listForUser("owner", { connectionStatus: "OFFLINE" })).toHaveLength(1);
   });
 
   it("creates a durable command and outbox entry after ownership validation", async () => {

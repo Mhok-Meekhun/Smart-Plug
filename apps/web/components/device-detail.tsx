@@ -317,7 +317,7 @@ export function DeviceDetail({ deviceId }: { deviceId: string }) {
               <PowerToggle
                 appearance="buttons"
                 deviceId={device.id}
-                initialState={relayDisabled ? null : device.state?.relayState ?? null}
+                initialState={relayDisabled || !online ? null : device.state?.relayState ?? null}
                 demo={demoMode()}
                 unavailable={relayDisabled || !online}
                 unavailableReason={relayDisabled ? t("relayPendingBenchTest") : !online ? d("relayOffline") : undefined}
