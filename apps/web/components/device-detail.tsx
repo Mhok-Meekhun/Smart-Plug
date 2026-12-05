@@ -257,6 +257,9 @@ export function DeviceDetail({ deviceId }: { deviceId: string }) {
         <ArrowLeft size={17} />
         {t("back")}
       </Link>
+      {telemetryOnly && <Link href={`/devices/${deviceId}/energy-test`} className="ml-4 inline-flex items-center gap-2 text-sm font-bold text-[#285b70] underline underline-offset-4">
+        <Clock3 size={17} /> {locale === "th" ? "ทดสอบพลังงานสะสม" : "Energy monitoring test"}
+      </Link>}
       <section className="reference-hero mt-5 p-6 text-white md:p-9">
         <div className="grid items-center gap-8 lg:grid-cols-[1fr_minmax(17rem,.8fr)] lg:gap-12">
           <div className="flex items-start gap-4">
