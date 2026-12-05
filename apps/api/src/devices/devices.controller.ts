@@ -4,6 +4,7 @@ import {
   Get,
   Headers,
   Param,
+  Patch,
   Post,
   Query,
 } from "@nestjs/common";
@@ -31,6 +32,7 @@ const deviceListQuerySchema = z
   .strict();
 
 const relayCommandBodySchema = z.object({ relayState: z.boolean() }).strict();
+const currentLimitBodySchema = z.object({ currentLimitMa: z.number().int().min(20).max(10_000) }).strict();
 const registerDeviceBodySchema = z
   .object({
     homeId: z.string().uuid(),
@@ -96,6 +98,17 @@ export class DevicesController {
       user.id,
       parseRequest(registerDeviceBodySchema, rawBody),
     );
+  }
+
+  @Patch(":deviceId/current-limit")
+  setCurrentLimit(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param("deviceId") rawDeviceId: string,
+    @Body() rawBody: unknown,
+  ) {
+    const deviceId = parseRequest(deviceIdSchema, rawDeviceId);
+    const { currentLimitMa } = parseRequest(currentLimitBodySchema, rawBody);
+    return this.devices.setCurrentLimit(user.id, deviceId, currentLimitMa);
   }
 
   @Post(":deviceId/commands/relay")

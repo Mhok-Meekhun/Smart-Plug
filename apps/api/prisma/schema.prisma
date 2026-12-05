@@ -169,6 +169,8 @@ model Device {
   icon               String?                   @db.VarChar(60)
   firmwareVersion    String?                   @map("firmware_version") @db.VarChar(40)
   ratedCurrentA      Decimal                   @default(16) @map("rated_current_a") @db.Decimal(6, 2)
+  currentLimitMa     Int?                      @map("current_limit_ma")
+  currentLimitRevision Int                     @default(0) @map("current_limit_revision")
   lifecycleStatus    DeviceLifecycleStatus     @default(UNPAIRED) @map("lifecycle_status")
   createdAt          DateTime                  @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt          DateTime                  @updatedAt @map("updated_at") @db.Timestamptz(3)
@@ -192,6 +194,8 @@ model DeviceState {
   deviceId         String                 @id @map("device_id") @db.Uuid
   connectionStatus DeviceConnectionStatus @default(OFFLINE) @map("connection_status")
   relayState       Boolean                @default(false) @map("relay_state")
+  appliedLimitRevision Int?              @map("applied_limit_revision")
+  currentLimitStatus String?            @map("current_limit_status")
   voltageV         Decimal?               @map("voltage_v") @db.Decimal(7, 2)
   currentA         Decimal?               @map("current_a") @db.Decimal(9, 3)
   powerW           Decimal?               @map("power_w") @db.Decimal(10, 2)

@@ -169,21 +169,29 @@ Keep `RUAN_ENABLE_CLOUD_RELAY` at its default `0` during telemetry tests.
    the ignored `wifi_secrets.h`. Build and upload while the ESP32 is
    separated from mains and powered by USB only. Configure the scoped
    worker as documented in [Render deployment](../docs/deployment/render.md#opt-in-relay-pilot).
-4. Check that an unpowered PZEM causes an ON command to fail and that OFF
-   stays inactive. Verify the command status and independently reported
-   GPIO state. The app identifies the GPIO signal as its source. Verify
-   physical relay operation separately on the reviewed hardware setup.
+4. With the relay and ESP32 isolated from mains, verify ON and OFF commands
+   with the PZEM disconnected. Check the command status and GPIO state.
+   The app identifies the GPIO signal as its source. Verify physical relay
+   operation separately on the reviewed hardware setup.
 
-The ESP32 requires a fresh meter sample for a cloud ON command. Cloud mode
-requests ON at startup and holds the last requested state until a new command
-or restart, including during loss of Wi-Fi, MQTT, or meter readings. The
-ESP32 rejects expired or retained commands and ON requests issued before its current MQTT
+Cloud mode starts OFF after a restart. With a saved current limit, an ON
+command requires a recent current reading at or below the limit. The ESP32
+requests OFF on the first over-limit reading or when current readings become
+unavailable. It waits for a new ON command before re-energizing. The saved
+limit remains active while Wi-Fi or MQTT is unavailable. The ESP32 targets a
+500 ms polling interval while a limit is active, plus the meter and relay
+response times. Use independently rated electrical protection for the circuit.
+The ESP32 rejects expired or retained commands and ON requests issued before its current MQTT
 subscription. The cloud mode takes exclusive ownership of the output,
 disabling the LAN relay controls while it is selected. A successful
 acknowledgement verifies GPIO level only. The circuit has no relay-contact
 feedback in this configuration.
 
+The worker sends saved settings on the existing device command topic and the
+ESP32 confirms the revision after storing it in NVS. The device page shows
+the saved setting as pending until it sees that confirmation. For a deployment,
+apply the database migration before restarting the API and worker build.
+
 The LCD and telemetry can show voltage, current, power and energy when
-an otherwise valid meter response has an invalid power factor. Such a
-sample still blocks relay ON. The cloud command reports `METER_PF_INVALID`
-so this case can be distinguished from a missing reading.
+an otherwise valid meter response has an invalid power factor. The local
+relay control still requires a valid meter sample.

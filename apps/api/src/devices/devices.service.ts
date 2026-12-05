@@ -28,7 +28,7 @@ function canUseRelayPilot(device: {
 }) {
   return device.id === process.env.RELAY_PILOT_DEVICE_ID &&
     device.lifecycleStatus === "ACTIVE" &&
-    device.firmwareVersion === "esp32-relay-pilot-1" &&
+    (device.firmwareVersion === "esp32-relay-pilot-1" || device.firmwareVersion === "esp32-current-limit-1") &&
     device.home.members.some(({ role }) => role === "OWNER");
 }
 
@@ -56,6 +56,8 @@ export class DevicesService {
         icon: true,
         firmwareVersion: true,
         ratedCurrentA: true,
+        currentLimitMa: true,
+        currentLimitRevision: true,
         lifecycleStatus: true,
         createdAt: true,
         home: { select: {
@@ -74,6 +76,8 @@ export class DevicesService {
           select: {
             connectionStatus: true,
             relayState: true,
+            appliedLimitRevision: true,
+            currentLimitStatus: true,
             voltageV: true,
             currentA: true,
             powerW: true,
@@ -156,6 +160,23 @@ export class DevicesService {
           }
         : null,
     })).filter((device) => !filters.connectionStatus || device.state?.connectionStatus === filters.connectionStatus);
+  }
+
+  async setCurrentLimit(userId: string, deviceId: string, currentLimitMa: number) {
+    if (deviceId !== process.env.RELAY_PILOT_DEVICE_ID) {
+      throw new ConflictException({ code: "CURRENT_LIMIT_UNAVAILABLE" });
+    }
+    const result = await this.prisma.device.updateMany({
+      where: {
+        id: deviceId, type: "TELEMETRY_SMART_PLUG", lifecycleStatus: "ACTIVE",
+        firmwareVersion: "esp32-current-limit-1",
+        ratedCurrentA: { gte: currentLimitMa / 1000 },
+        home: { members: { some: { userId, role: "OWNER" } } },
+      },
+      data: { currentLimitMa, currentLimitRevision: { increment: 1 } },
+    });
+    if (!result.count) throw new ConflictException({ code: "CURRENT_LIMIT_UNAVAILABLE" });
+    return this.getForUser(userId, deviceId);
   }
 
   private async requireOwnedRoom(userId: string, input: DeviceRegistration) {
@@ -267,7 +288,9 @@ export class DevicesService {
       select: {
         id: true, type: true, lifecycleStatus: true, firmwareVersion: true,
         home: { select: { members: { where: { userId }, select: { role: true } } } },
-        state: { select: { connectionStatus: true, lastSeenAt: true } },
+        currentLimitMa: true,
+        currentLimitRevision: true,
+        state: { select: { connectionStatus: true, lastSeenAt: true, appliedLimitRevision: true } },
       },
     });
     if (!device) {
@@ -299,6 +322,12 @@ export class DevicesService {
     }
 
     const requestedAt = new Date();
+    if (pilot && desiredRelayState && device.currentLimitMa != null && (
+      device.firmwareVersion !== "esp32-current-limit-1" ||
+      device.currentLimitRevision !== device.state?.appliedLimitRevision
+    )) {
+      throw new ConflictException({ code: "CURRENT_LIMIT_PENDING" });
+    }
     if (pilot && (
       device.state?.connectionStatus !== "ONLINE" ||
       !device.state.lastSeenAt ||

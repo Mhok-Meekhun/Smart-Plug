@@ -22,6 +22,7 @@ interface OutboxCommand {
   command_id: string;
   device_id: string;
   desired_relay_state: boolean;
+  current_limit_revision: number;
   requested_at: Date;
   expires_at: Date;
 }
@@ -45,6 +46,7 @@ export class IotWorker {
   private stopping = false;
   private mqttReady = false;
   private lastMaintenanceAt = 0;
+  private lastCurrentLimitSyncAt = 0;
 
   constructor(private readonly config: WorkerConfig) {
     this.pool = new Pool({ connectionString: config.DATABASE_URL, max: 10 });
@@ -148,17 +150,20 @@ export class IotWorker {
   private async ingestState(message: z.infer<typeof deviceStatePayloadSchema>) {
     const result = await this.pool.query<{ home_id: string }>(`
       insert into public.device_states
-        (device_id, connection_status, relay_state, voltage_v, current_a, power_w, energy_kwh, sequence, last_seen_at)
-      values ($1,'ONLINE',$2,$3,$4,$5,$6,$7,now())
+        (device_id, connection_status, relay_state, voltage_v, current_a, power_w, energy_kwh, sequence, last_seen_at,
+          applied_limit_revision, current_limit_status)
+      values ($1,'ONLINE',$2,$3,$4,$5,$6,$7,now(),$8,$9)
       on conflict (device_id) do update set relay_state=excluded.relay_state,
         connection_status='ONLINE', voltage_v=coalesce(excluded.voltage_v, public.device_states.voltage_v),
         current_a=coalesce(excluded.current_a, public.device_states.current_a),
         power_w=coalesce(excluded.power_w, public.device_states.power_w),
         energy_kwh=coalesce(excluded.energy_kwh, public.device_states.energy_kwh),
-        sequence=excluded.sequence, last_seen_at=excluded.last_seen_at
+        sequence=excluded.sequence, last_seen_at=excluded.last_seen_at,
+        applied_limit_revision=excluded.applied_limit_revision, current_limit_status=excluded.current_limit_status
       where public.device_states.sequence is null or excluded.sequence >= public.device_states.sequence
       returning (select home_id from public.devices where id=$1) as home_id
-    `, [message.deviceId, message.relayState, message.voltageV ?? null, message.currentA ?? null, message.powerW ?? null, message.energyKwh ?? null, message.sequence]);
+    `, [message.deviceId, message.relayState, message.voltageV ?? null, message.currentA ?? null, message.powerW ?? null, message.energyKwh ?? null, message.sequence,
+      message.appliedLimitRevision ?? null, message.currentLimitStatus ?? null]);
     const homeId = result.rows[0]?.home_id;
     if (homeId) await this.realtime.publish(homeId, "device.state", { deviceId: message.deviceId, relayState: message.relayState, sequence: message.sequence });
   }
@@ -213,6 +218,10 @@ export class IotWorker {
           const scope = this.config.RELAY_PILOT_ENABLED ? this.config.MQTT_DEVICE_ID! : null;
           await this.timeoutExpired(scope);
           if (this.mqttReady) await this.publishOne(scope);
+          if (scope && this.mqttReady && Date.now() - this.lastCurrentLimitSyncAt >= 3_000) {
+            this.lastCurrentLimitSyncAt = Date.now();
+            await this.syncCurrentLimit(scope);
+          }
         }
         if (Date.now() - this.lastMaintenanceAt >= 60_000) {
           await this.runMaintenance();
@@ -224,31 +233,50 @@ export class IotWorker {
     }
   }
 
+  private async syncCurrentLimit(deviceId: string) {
+    const { rows: [device] } = await this.pool.query<{ current_limit_ma: number; current_limit_revision: number }>(`
+      select d.current_limit_ma, d.current_limit_revision
+      from public.devices d join public.device_states s on s.device_id=d.id
+      where d.id=$1 and d.firmware_version='esp32-current-limit-1' and d.lifecycle_status='ACTIVE'
+        and d.current_limit_ma is not null and s.connection_status='ONLINE'
+        and s.last_seen_at > now() - interval '45 seconds'
+        and d.current_limit_revision is distinct from s.applied_limit_revision
+    `, [deviceId]);
+    if (!device) return;
+    await this.publishCommand(deviceId, {
+      schemaVersion: 1, deviceId, type: "SET_CURRENT_LIMIT",
+      currentLimitMa: device.current_limit_ma, revision: device.current_limit_revision,
+    });
+  }
+
   private async publishOne(deviceId: string | null) {
     const { rows: [command] } = await this.pool.query<OutboxCommand>(`
       with next_command as (
-        select o.command_id, c.device_id, c.desired_relay_state, c.requested_at, c.expires_at
+        select o.command_id, c.device_id, c.desired_relay_state, c.requested_at, c.expires_at, d.current_limit_revision
         from public.device_command_outbox o join public.device_commands c on c.id=o.command_id
+        join public.devices d on d.id=c.device_id
+        left join public.device_states s on s.device_id=d.id
         where o.published_at is null and o.available_at <= now() and c.status='PENDING'
           and c.expires_at > now() and ($1::uuid is null or c.device_id=$1)
+          and (not c.desired_relay_state or d.current_limit_ma is null or
+            (d.firmware_version='esp32-current-limit-1' and d.current_limit_revision=s.applied_limit_revision))
           and (o.locked_at is null or o.locked_at < now() - interval '8 seconds')
         order by o.available_at for update of o skip locked limit 1
       )
       update public.device_command_outbox o set locked_at=now(), locked_by=$2
       from next_command c where o.command_id=c.command_id
-      returning c.command_id, c.device_id, c.desired_relay_state, c.requested_at, c.expires_at
+      returning c.command_id, c.device_id, c.desired_relay_state, c.requested_at, c.expires_at, c.current_limit_revision
     `, [deviceId, this.config.MQTT_CLIENT_ID]);
     if (!command) return;
 
-    const payload = relayCommandPayloadSchema.parse({ schemaVersion: 1, commandId: command.command_id, deviceId: command.device_id, type: "SET_RELAY", requestedState: command.desired_relay_state, issuedAt: command.requested_at.toISOString(), expiresAt: command.expires_at.toISOString() });
-    await new Promise<void>((resolve, reject) => {
-      const timeout = setTimeout(() => reject(new Error("MQTT publish acknowledgement timed out")), 4_000);
-      this.mqtt.publish(deviceTopic(command.device_id, "commands"), JSON.stringify(payload), { qos: 1, retain: false }, (error) => {
-        clearTimeout(timeout);
-        if (error) reject(error);
-        else resolve();
-      });
+    const payload = relayCommandPayloadSchema.parse({
+      schemaVersion: 1, commandId: command.command_id, deviceId: command.device_id,
+      type: "SET_RELAY", requestedState: command.desired_relay_state,
+      issuedAt: command.requested_at.toISOString(), expiresAt: command.expires_at.toISOString(),
+      ...(command.desired_relay_state && command.current_limit_revision > 0
+        ? { currentLimitRevision: command.current_limit_revision } : {}),
     });
+    await this.publishCommand(command.device_id, payload);
     await this.pool.query(`
       with sent as (
         update public.device_commands
@@ -259,6 +287,17 @@ export class IotWorker {
       set published_at=now(), locked_at=null, locked_by=null
       where command_id=$1
     `, [command.command_id]);
+  }
+
+  private async publishCommand(deviceId: string, payload: object) {
+    await new Promise<void>((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error("MQTT publish acknowledgement timed out")), 4_000);
+      this.mqtt.publish(deviceTopic(deviceId, "commands"), JSON.stringify(payload), { qos: 1, retain: false }, (error) => {
+        clearTimeout(timeout);
+        if (error) reject(error);
+        else resolve();
+      });
+    });
   }
 
   private async timeoutExpired(deviceId: string | null) {

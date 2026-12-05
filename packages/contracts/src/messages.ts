@@ -24,6 +24,8 @@ export const telemetryPayloadSchema = messageEnvelopeSchema.extend({
 export const deviceStatePayloadSchema = messageEnvelopeSchema.extend({
   sequence: z.number().int().nonnegative(),
   relayState: z.boolean(),
+  appliedLimitRevision: z.number().int().min(0).max(2_147_483_647).optional(),
+  currentLimitStatus: z.enum(["READY", "OVERCURRENT", "METER_UNAVAILABLE", "STORAGE_ERROR"]).optional(),
   ...electricalMetricsSchema.partial().shape
 });
 
@@ -34,6 +36,7 @@ export const relayCommandPayloadSchema = z
     deviceId: deviceIdSchema,
     type: z.literal("SET_RELAY"),
     requestedState: z.boolean(),
+    currentLimitRevision: z.number().int().min(1).max(2_147_483_647).optional(),
     issuedAt: isoTimestampSchema,
     expiresAt: isoTimestampSchema
   })

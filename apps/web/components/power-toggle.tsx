@@ -12,6 +12,7 @@ export function PowerToggle({
   onConfirmed,
   unavailable = false,
   unavailableReason,
+  currentLimitPending = false,
   appearance = "switch",
 }: {
   deviceId: string;
@@ -20,9 +21,11 @@ export function PowerToggle({
   onConfirmed?: (relayState: boolean) => void;
   unavailable?: boolean;
   unavailableReason?: string | undefined;
+  currentLimitPending?: boolean;
   appearance?: "switch" | "buttons";
 }) {
   const t = useTranslations("Device");
+  const limit = useTranslations("CurrentLimit");
   const headingId = useId();
   const reasonId = useId();
   const [relayState, setRelayState] = useState(initialState);
@@ -56,6 +59,9 @@ export function PowerToggle({
           if (result.status === "TIMED_OUT") setError(t("relayUnconfirmed"));
           else if (result.failureCode === "METER_READING_STALE") setError(t("relayMeterStale"));
           else if (result.failureCode === "METER_PF_INVALID") setError(t("relayMeterPfInvalid"));
+          else if (result.failureCode === "CURRENT_LIMIT_PENDING") setError(limit("waiting"));
+          else if (result.failureCode === "CURRENT_LIMIT_NOT_READY") setError(limit("turnOnBlocked"));
+          else if (result.failureCode === "STORAGE_ERROR") setError(limit("storageError"));
           else setError(t("failed"));
           return;
         }
@@ -76,10 +82,11 @@ export function PowerToggle({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [deviceId, onConfirmed, t, waitingFor]);
+  }, [deviceId, limit, onConfirmed, t, waitingFor]);
 
   function requestState(desired: boolean) {
-    if (pending || waitingFor != null || unavailable || (appearance !== "buttons" && desired === relayState)) return;
+    if (pending || waitingFor != null || unavailable || (desired && currentLimitPending) ||
+        (appearance !== "buttons" && desired === relayState)) return;
     setError(undefined);
     startTransition(async () => {
       try {
@@ -123,7 +130,7 @@ export function PowerToggle({
         </div>
         <div className="mt-3 grid grid-cols-2 gap-2">
           <button type="button" className="relay-action relay-action-on"
-            onClick={() => requestState(true)} disabled={busy || unavailable}
+            onClick={() => requestState(true)} disabled={busy || unavailable || currentLimitPending}
             aria-describedby={unavailableReason ? reasonId : undefined}>
             <Power size={16} aria-hidden="true" />
             {t("relayTurnOn")}
@@ -136,6 +143,7 @@ export function PowerToggle({
           </button>
         </div>
         {unavailableReason ? <p id={reasonId} className="mt-3 text-sm leading-relaxed text-white/85">{unavailableReason}</p> : null}
+        {!unavailable && currentLimitPending && <p className="mt-3 text-sm text-white/85">{limit("waiting")}</p>}
         {busy ? <p role="status" className="mt-3 flex items-center gap-2 text-sm text-white/85">
           <LoaderCircle size={16} aria-hidden="true" className="animate-spin" />
           {pending ? t("pending") : t("relayWaiting")}

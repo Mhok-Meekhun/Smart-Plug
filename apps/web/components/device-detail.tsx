@@ -24,6 +24,7 @@ import { EnergyChart } from "./energy-chart";
 import { PowerToggle } from "./power-toggle";
 import { ApplianceIcon } from "./appliance-icon";
 import { roomName } from "../lib/rooms";
+import { CurrentLimitForm } from "./current-limit-form";
 
 type Device = {
   id: string;
@@ -33,6 +34,8 @@ type Device = {
   firmwareVersion: string | null;
   relayPilotEnabled?: boolean;
   ratedCurrentA: number;
+  currentLimitMa?: number | null;
+  currentLimitRevision?: number;
   powerFactor?: number | null;
   measurementReceivedAt?: string | null;
   lifecycleStatus: string;
@@ -41,6 +44,8 @@ type Device = {
   state: {
     connectionStatus: "ONLINE" | "OFFLINE" | "CONNECTING" | "ERROR";
     relayState: boolean;
+    appliedLimitRevision?: number | null;
+    currentLimitStatus?: string | null;
     voltageV: number | null;
     currentA: number | null;
     powerW: number | null;
@@ -320,6 +325,10 @@ export function DeviceDetail({ deviceId }: { deviceId: string }) {
                 initialState={relayDisabled || !online ? null : device.state?.relayState ?? null}
                 demo={demoMode()}
                 unavailable={relayDisabled || !online}
+                currentLimitPending={device.currentLimitMa != null && (
+                  device.firmwareVersion !== "esp32-current-limit-1" ||
+                  device.currentLimitRevision !== device.state?.appliedLimitRevision
+                )}
                 unavailableReason={relayDisabled ? t("relayPendingBenchTest") : !online ? d("relayOffline") : undefined}
                 onConfirmed={refreshDevice}
               />
@@ -387,6 +396,20 @@ export function DeviceDetail({ deviceId }: { deviceId: string }) {
           </div>
         </section>
         <div className="space-y-5">
+          {telemetryOnly && (
+            <CurrentLimitForm
+              key={device.id}
+              maxCurrentA={Math.min(device.ratedCurrentA, 10)}
+              limitMa={device.currentLimitMa ?? null}
+              supported={device.firmwareVersion === "esp32-current-limit-1"}
+              canEdit={!!device.relayPilotEnabled}
+              confirmed={online && device.currentLimitRevision === device.state?.appliedLimitRevision}
+              status={online ? device.state?.currentLimitStatus : null}
+              save={async (currentLimitMa) => setDevice(await apiRequest<Device>(`/v1/devices/${device.id}/current-limit`, {
+                method: "PATCH", body: JSON.stringify({ currentLimitMa }),
+              }))}
+            />
+          )}
           {telemetryOnly ? (
             <section className="panel p-5 md:p-6">
               <h2 className="font-black">Device ID</h2>

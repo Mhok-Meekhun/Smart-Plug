@@ -1,6 +1,7 @@
 #include <Wire.h>
 #include <LiquidCrystal_I2C.h>
 #include <PZEM004Tv30.h>
+#include <Preferences.h>
 #include <WiFi.h>
 #include <WebServer.h>
 #include <atomic>
@@ -39,6 +40,9 @@ constexpr uint8_t LCD_ADDRESS = 0x27;
 constexpr int PZEM_RX_PIN = 16, PZEM_TX_PIN = 17;
 constexpr unsigned long SAMPLE_INTERVAL_MS = 2000, PAGE_INTERVAL_MS = 4000;
 constexpr unsigned long MAX_SAMPLE_AGE_MS = 10000;
+constexpr unsigned long CURRENT_LIMIT_SAMPLE_MS = 500;
+constexpr unsigned long CURRENT_LIMIT_STALE_MS = 2000;
+constexpr int MIN_CURRENT_LIMIT_MA = 20, MAX_CURRENT_LIMIT_MA = 100000;
 constexpr float START_CURRENT_A = 0.020f; // PZEM-004T 100 A variant
 constexpr float START_POWER_W = 0.4f;
 
@@ -104,6 +108,24 @@ enum class RelayCommand { None, TurnOn, TurnOff };
 std::atomic<RelayCommand> pendingWebCommand{RelayCommand::None};
 unsigned long relayOnSince = 0;
 
+struct CurrentLimitSetting {
+  uint32_t revision;
+  uint32_t milliamps;
+};
+
+enum class CurrentLimitStatus { Ready, Overcurrent, MeterUnavailable, StorageError };
+
+CurrentLimitStatus currentLimitReading();
+const char* currentLimitStatusCode(CurrentLimitStatus status);
+
+Preferences relayPreferences;
+bool relayPreferencesReady = false;
+QueueHandle_t currentLimitRequests = nullptr;
+std::atomic<uint32_t> currentLimitMa{0}, appliedLimitRevision{0};
+std::atomic<int> measuredCurrentMa{-1};
+std::atomic<unsigned long> lastCurrentSampleAt{0};
+std::atomic<CurrentLimitStatus> currentLimitStatus{CurrentLimitStatus::Ready};
+
 esp_mqtt_client_handle_t cloudMqtt = nullptr;
 std::atomic<bool> cloudConnected{false};
 std::atomic<bool> cloudRelayReady{false};
@@ -115,6 +137,7 @@ struct CloudRelayRequest {
   uint64_t issuedMs;
   uint64_t expiresMs;
   uint32_t session;
+  uint32_t currentLimitRevision;
   bool turnOn;
 };
 
@@ -317,6 +340,51 @@ bool relayOutputOn() {
   return gpio_get_level(static_cast<gpio_num_t>(RELAY_PIN)) == (RELAY_ACTIVE_LOW ? LOW : HIGH);
 }
 
+CurrentLimitStatus currentLimitReading() {
+  const int milliamps = measuredCurrentMa.load();
+  const unsigned long sampledAt = lastCurrentSampleAt.load();
+  if (milliamps < 0 || millis() - sampledAt >= CURRENT_LIMIT_STALE_MS) {
+    return CurrentLimitStatus::MeterUnavailable;
+  }
+  return milliamps > static_cast<int>(currentLimitMa.load())
+    ? CurrentLimitStatus::Overcurrent : CurrentLimitStatus::Ready;
+}
+
+const char* currentLimitStatusCode(CurrentLimitStatus status) {
+  switch (status) {
+    case CurrentLimitStatus::Overcurrent: return "OVERCURRENT";
+    case CurrentLimitStatus::MeterUnavailable: return "METER_UNAVAILABLE";
+    case CurrentLimitStatus::StorageError: return "STORAGE_ERROR";
+    default: return "READY";
+  }
+}
+
+void serviceCurrentLimit() {
+  auto status = currentLimitStatus.load();
+  if (currentLimitMa && relayRequestedOn && status != CurrentLimitStatus::StorageError) {
+    status = currentLimitReading();
+    if (status != CurrentLimitStatus::Ready) {
+      requestRelay(false);
+      currentLimitStatus = status;
+    }
+  }
+
+  CurrentLimitSetting setting{};
+  if (xQueueReceive(currentLimitRequests, &setting, 0) != pdTRUE || setting.revision <= appliedLimitRevision) return;
+  const uint64_t packed = (static_cast<uint64_t>(setting.revision) << 32) | setting.milliamps;
+  // De-energize before a potentially slow flash write when the new setting requires it.
+  currentLimitMa = setting.milliamps;
+  const auto reading = currentLimitReading();
+  if (relayRequestedOn && reading != CurrentLimitStatus::Ready) requestRelay(false);
+  if (!relayPreferencesReady || relayPreferences.putULong64("config", packed) != sizeof(packed)) {
+    requestRelay(false);
+    currentLimitStatus = CurrentLimitStatus::StorageError;
+    return;
+  }
+  if (status == CurrentLimitStatus::Ready || status == CurrentLimitStatus::StorageError) currentLimitStatus = reading;
+  appliedLimitRevision = setting.revision;
+}
+
 void serviceSerialBenchRelay() {
   static char command[sizeof("RELAY OFF")];
   static size_t length = 0;
@@ -418,10 +486,18 @@ void serviceCloudRelay() {
   } else {
     lastIssuedMs = command.issuedMs;
     memcpy(lastId, command.id, sizeof(lastId));
-    if (command.turnOn && !hasFreshRelayReading()) {
-      result.error = hasFreshReading() ? "METER_PF_INVALID" : "METER_READING_STALE";
+    const auto reading = currentLimitMa ? currentLimitReading() : CurrentLimitStatus::Ready;
+    if (command.turnOn && command.currentLimitRevision != appliedLimitRevision) {
+      result.error = "CURRENT_LIMIT_PENDING";
+    } else if (command.turnOn && currentLimitStatus == CurrentLimitStatus::StorageError) {
+      result.error = "STORAGE_ERROR";
+    } else if (command.turnOn && reading != CurrentLimitStatus::Ready) {
+      requestRelay(false);
+      currentLimitStatus = reading;
+      result.error = "CURRENT_LIMIT_NOT_READY";
     } else {
-      if (!command.turnOn || !relayRequestedOn) requestRelay(command.turnOn);
+      requestRelay(command.turnOn);
+      if (command.turnOn) currentLimitStatus = CurrentLimitStatus::Ready;
       if (relayOutputOn() != command.turnOn) {
         requestRelay(false);
         result.error = "GPIO_READBACK_MISMATCH";
@@ -438,7 +514,10 @@ void runRelayTask(void*) {
     const unsigned long now = millis();
     if (ENABLE_LOCAL_RELAY_TEST) serviceLocalButton(now);
     if (WEB_RELAY_ENABLED) serviceWebRelay(now);
-    if (CLOUD_RELAY_ENABLED) serviceCloudRelay();
+    if (CLOUD_RELAY_ENABLED) {
+      serviceCurrentLimit();
+      serviceCloudRelay();
+    }
     vTaskDelay(pdMS_TO_TICKS(10));
   }
 }
@@ -615,11 +694,17 @@ void showReading() {
 
 void sampleMeter() {
   voltage = pzem.voltage(); // This accessor triggers a read of all meter registers.
+  current = isfinite(voltage) && voltage > 0.0f ? pzem.current() : NAN;
+  if (isfinite(current) && current >= 0.0f && current <= 100.0f) {
+    lastCurrentSampleAt = millis();
+    measuredCurrentMa = lroundf(current * 1000.0f);
+  } else {
+    measuredCurrentMa = -1;
+  }
   const char* issue = nullptr;
   if (!isfinite(voltage)) {
     issue = "No valid frame";
   } else {
-    current = pzem.current();
     power = pzem.power();
     energy = pzem.energy();
     powerFactor = pzem.pf();
@@ -714,18 +799,35 @@ void receiveCloudRelayCommand(esp_mqtt_event_handle_t event) {
   const char* kind = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(value, "type"));
   const char* id = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(value, "commandId"));
   const char* device = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(value, "deviceId"));
+  if (cJSON_IsNumber(version) && version->valuedouble == 1 && kind && device &&
+      strcmp(device, RUAN_DEVICE_ID) == 0 && strcmp(kind, "SET_CURRENT_LIMIT") == 0) {
+    const cJSON* limit = cJSON_GetObjectItemCaseSensitive(value, "currentLimitMa");
+    const cJSON* revision = cJSON_GetObjectItemCaseSensitive(value, "revision");
+    if (cJSON_IsNumber(limit) && limit->valuedouble == limit->valueint &&
+        limit->valueint >= MIN_CURRENT_LIMIT_MA && limit->valueint <= MAX_CURRENT_LIMIT_MA &&
+        cJSON_IsNumber(revision) && revision->valuedouble == revision->valueint && revision->valueint > 0) {
+      const CurrentLimitSetting setting{static_cast<uint32_t>(revision->valueint), static_cast<uint32_t>(limit->valueint)};
+      xQueueSend(currentLimitRequests, &setting, 0);
+    }
+    cJSON_Delete(value);
+    return;
+  }
   const uint64_t issued = parseCloudTime(cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(value, "issuedAt")));
   const uint64_t expires = parseCloudTime(cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(value, "expiresAt")));
+  const cJSON* limitRevision = cJSON_GetObjectItemCaseSensitive(value, "currentLimitRevision");
+  const bool validLimitRevision = !limitRevision || (cJSON_IsNumber(limitRevision) &&
+    limitRevision->valuedouble == limitRevision->valueint && limitRevision->valueint > 0);
   const bool turnOn = cJSON_IsTrue(state);
   if (cJSON_IsNumber(version) && version->valuedouble == 1 && cJSON_IsBool(state) &&
       kind && strcmp(kind, "SET_RELAY") == 0 && device && strcmp(device, RUAN_DEVICE_ID) == 0 &&
-      validCommandId(id) && issued && expires > issued && expires - issued <= 30'000 &&
+      validCommandId(id) && validLimitRevision && issued && expires > issued && expires - issued <= 30'000 &&
       (!turnOn || issued >= cloudSubscribedAt)) {
     CloudRelayRequest command{};
     memcpy(command.id, id, sizeof(command.id));
     command.issuedMs = issued;
     command.expiresMs = expires;
     command.session = cloudSession.load();
+    command.currentLimitRevision = limitRevision ? static_cast<uint32_t>(limitRevision->valueint) : 0;
     command.turnOn = turnOn;
     xQueueSend(cloudRequests, &command, 0);
   }
@@ -799,6 +901,8 @@ bool publishCloudRelay(const char* timestamp, unsigned long long sequence) {
   static int publishedState = -1;
   static uint32_t publishedSession = 0;
   static unsigned long publishedAt = 0;
+  static uint32_t publishedRevision = 0;
+  static auto publishedLimitStatus = CurrentLimitStatus::Ready;
   const uint32_t session = cloudSession.load();
   if (!cloudRelayReady) {
     publishedState = -1;
@@ -808,14 +912,21 @@ bool publishCloudRelay(const char* timestamp, unsigned long long sequence) {
 
   char json[416];
   const int output = relayOutputOn();
-  if (output != publishedState || millis() - publishedAt >= 5'000) {
+  const uint32_t revision = appliedLimitRevision.load();
+  const auto limitStatus = currentLimitStatus.load();
+  if (output != publishedState || revision != publishedRevision || limitStatus != publishedLimitStatus ||
+      millis() - publishedAt >= 5'000) {
     snprintf(json, sizeof(json),
              "{\"schemaVersion\":1,\"messageId\":\"state-%llu\",\"deviceId\":\"%s\","
-             "\"deviceTimestamp\":\"%s\",\"sequence\":%llu,\"relayState\":%s}",
-             sequence, RUAN_DEVICE_ID, timestamp, sequence, output ? "true" : "false");
+             "\"deviceTimestamp\":\"%s\",\"sequence\":%llu,\"relayState\":%s,"
+             "\"appliedLimitRevision\":%lu,\"currentLimitStatus\":\"%s\"}",
+             sequence, RUAN_DEVICE_ID, timestamp, sequence, output ? "true" : "false",
+             static_cast<unsigned long>(revision), currentLimitStatusCode(limitStatus));
     if (esp_mqtt_client_enqueue(cloudMqtt, stateTopic, json, 0, 1, 0, false) >= 0) {
       publishedState = output;
       publishedSession = session;
+      publishedRevision = revision;
+      publishedLimitStatus = limitStatus;
       publishedAt = millis();
     }
   }
@@ -870,7 +981,7 @@ void serviceCloudMqtt(bool wifiConnected) {
              "\"deviceTimestamp\":\"%s\",\"online\":true,\"reason\":\"%s\","
              "\"firmwareVersion\":\"%s\"}",
              sequence, RUAN_DEVICE_ID, timestamp, wasConnected ? "HEARTBEAT" : "CONNECTED",
-             relayReady ? "esp32-relay-pilot-1" : "esp32-telemetry-1");
+             relayReady ? "esp32-current-limit-1" : "esp32-telemetry-1");
     if (esp_mqtt_client_enqueue(cloudMqtt, availabilityTopic, json, 0, 1, 1, false) >= 0) {
       wasConnected = true;
       announcedRelay = relayReady;
@@ -895,8 +1006,7 @@ void serviceCloudMqtt(bool wifiConnected) {
 void setup() {
   Serial.begin(115200);
   if (ENABLE_LOCAL_RELAY_TEST || ENABLE_RELAY_SERIAL_BENCH_TEST || WEB_RELAY_ENABLED || CLOUD_RELAY_ENABLED) {
-    // Cloud control starts ON; the other control modes start OFF.
-    requestRelay(CLOUD_RELAY_ENABLED);
+    requestRelay(false);
     pinMode(RELAY_PIN, OUTPUT);
   }
   if (ENABLE_RELAY_SERIAL_BENCH_TEST) {
@@ -915,16 +1025,33 @@ void setup() {
     pinMode(RELAY_BUTTON_PIN, INPUT_PULLUP);
   }
   if (CLOUD_RELAY_ENABLED) {
+    relayPreferencesReady = relayPreferences.begin("ruan-relay");
+    if (relayPreferencesReady && relayPreferences.isKey("config")) {
+      const uint64_t packed = relayPreferences.getULong64("config", 0);
+      const uint32_t milliamps = static_cast<uint32_t>(packed);
+      const uint32_t revision = static_cast<uint32_t>(packed >> 32);
+      if (revision && revision <= INT32_MAX && milliamps >= MIN_CURRENT_LIMIT_MA && milliamps <= MAX_CURRENT_LIMIT_MA) {
+        currentLimitMa = milliamps;
+        appliedLimitRevision = revision;
+      } else {
+        currentLimitStatus = CurrentLimitStatus::StorageError;
+      }
+    }
+    if (!relayPreferencesReady) currentLimitStatus = CurrentLimitStatus::StorageError;
+    currentLimitRequests = xQueueCreate(4, sizeof(CurrentLimitSetting));
     cloudRequests = xQueueCreate(4, sizeof(CloudRelayRequest));
     cloudResults = xQueueCreate(8, sizeof(CloudRelayResult));
   }
   if (ENABLE_LOCAL_RELAY_TEST || WEB_RELAY_ENABLED || CLOUD_RELAY_ENABLED) {
     // Read the signal at the pad while it remains configured as an output.
     const bool readbackReady = gpio_input_enable(static_cast<gpio_num_t>(RELAY_PIN)) == ESP_OK;
-    const bool queuesReady = !CLOUD_RELAY_ENABLED || (cloudRequests && cloudResults);
+    const bool queuesReady = !CLOUD_RELAY_ENABLED || (cloudRequests && cloudResults && currentLimitRequests);
     relayTaskStarted = readbackReady && queuesReady &&
-                       xTaskCreate(runRelayTask, "relay-control", 3072, nullptr, 2, nullptr) == pdPASS;
-    if (!relayTaskStarted) Serial.println("Relay task could not start; output requested OFF.");
+                       xTaskCreate(runRelayTask, "relay-control", 4096, nullptr, 2, nullptr) == pdPASS;
+    if (!relayTaskStarted) {
+      requestRelay(false);
+      Serial.println("Relay task could not start; output requested OFF.");
+    }
   } else {
     Serial.println("Relay test disabled; firmware does not drive the relay GPIO.");
   }
@@ -979,7 +1106,7 @@ void loop() {
     lastWifiAttempt = now;
     WiFi.reconnect();
   }
-  if (now - lastSample >= SAMPLE_INTERVAL_MS) {
+  if (now - lastSample >= (currentLimitMa ? CURRENT_LIMIT_SAMPLE_MS : SAMPLE_INTERVAL_MS)) {
     lastSample = now;
     sampleMeter();
   }
