@@ -287,6 +287,8 @@ export class IotWorker {
         left join public.device_states s on s.device_id=d.id
         where o.published_at is null and o.available_at <= now() and c.status='PENDING'
           and c.expires_at > now() and ($1::uuid is null or c.device_id=$1)
+          and (not c.desired_relay_state or s.current_limit_status is distinct from 'OVERCURRENT'
+            or not exists (select 1 from public.schedule_executions se where se.command_id=c.id))
           and (not c.desired_relay_state or d.current_limit_ma is null or s.current_limit_status='DISARMED' or
             (d.firmware_version='esp32-current-limit-1' and d.current_limit_revision=s.applied_limit_revision))
           and (o.locked_at is null or o.locked_at < now() - interval '8 seconds')
@@ -388,6 +390,7 @@ export class IotWorker {
           (sch.next_run_at > now() - interval '10 seconds'
             and d.lifecycle_status='ACTIVE' and st.connection_status='ONLINE'
             and st.last_seen_at > now() - interval '45 seconds'
+            and (not sch.desired_relay_state or st.current_limit_status is distinct from 'OVERCURRENT')
             and exists (select 1 from public.home_members hm where hm.home_id=d.home_id and hm.user_id=sch.created_by and hm.role='OWNER')
             and (d.type <> 'TELEMETRY_SMART_PLUG' or (d.id=$1::uuid and d.firmware_version in ('esp32-relay-pilot-1', 'esp32-current-limit-1')))
             and (not sch.desired_relay_state or d.current_limit_ma is null

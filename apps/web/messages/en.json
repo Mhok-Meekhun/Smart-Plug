@@ -24,6 +24,7 @@
     "on":"On","off":"Off","online":"Online","offline":"Offline","pending":"Changing…","failed":"Could not change device state"},
   "CurrentLimit": {
     "disarmed": "No current limit is active after restart. Overcurrent protection is off until a new limit is set.",
+    "tripRetry": "Check and resolve the overcurrent before retrying. If current still exceeds the limit, the relay will trip again.",
     "tripLocked": "Overcurrent tripped. Turn-on remains locked until the ESP32 restarts. Find and fix the cause before restoring power.",
     "title": "Current limit",
     "description": "The ESP32 requests relay OFF when a PZEM reading exceeds the limit. Turn it on manually after resolving the cause.",

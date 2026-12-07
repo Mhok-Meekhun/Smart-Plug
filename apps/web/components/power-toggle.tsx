@@ -13,7 +13,7 @@ export function PowerToggle({
   unavailable = false,
   unavailableReason,
   currentLimitPending = false,
-  tripLocked = false,
+  tripActive = false,
   appearance = "switch",
 }: {
   deviceId: string;
@@ -23,7 +23,7 @@ export function PowerToggle({
   unavailable?: boolean;
   unavailableReason?: string | undefined;
   currentLimitPending?: boolean;
-  tripLocked?: boolean;
+  tripActive?: boolean;
   appearance?: "switch" | "buttons";
 }) {
   const t = useTranslations("Device");
@@ -88,7 +88,7 @@ export function PowerToggle({
   }, [deviceId, limit, onConfirmed, t, waitingFor]);
 
   function requestState(desired: boolean) {
-    if (pending || waitingFor != null || unavailable || (desired && (currentLimitPending || tripLocked)) ||
+    if (pending || waitingFor != null || unavailable || (desired && currentLimitPending) ||
         (appearance !== "buttons" && desired === relayState)) return;
     setError(undefined);
     startTransition(async () => {
@@ -133,7 +133,7 @@ export function PowerToggle({
         </div>
         <div className="mt-3 grid grid-cols-2 gap-2">
           <button type="button" className="relay-action relay-action-on"
-            onClick={() => requestState(true)} disabled={busy || unavailable || currentLimitPending || tripLocked}
+            onClick={() => requestState(true)} disabled={busy || unavailable || currentLimitPending}
             aria-describedby={unavailableReason ? reasonId : undefined}>
             <Power size={16} aria-hidden="true" />
             {t("relayTurnOn")}
@@ -147,7 +147,7 @@ export function PowerToggle({
         </div>
         {unavailableReason ? <p id={reasonId} className="mt-3 text-sm leading-relaxed text-white/85">{unavailableReason}</p> : null}
         {!unavailable && currentLimitPending && <p className="mt-3 text-sm text-white/85">{limit("waiting")}</p>}
-        {!unavailable && tripLocked && <p role="status" className="mt-3 text-sm text-white/85">{limit("tripLocked")}</p>}
+        {!unavailable && tripActive && <p role="status" className="mt-3 text-sm text-white/85">{limit("tripRetry")}</p>}
         {busy ? <p role="status" className="mt-3 flex items-center gap-2 text-sm text-white/85">
           <LoaderCircle size={16} aria-hidden="true" className="animate-spin" />
           {pending ? t("pending") : t("relayWaiting")}
