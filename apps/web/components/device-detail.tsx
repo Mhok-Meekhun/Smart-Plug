@@ -332,6 +332,7 @@ export function DeviceDetail({ deviceId }: { deviceId: string }) {
                   device.firmwareVersion !== "esp32-current-limit-1" ||
                   device.currentLimitRevision !== device.state?.appliedLimitRevision
                 )}
+                tripLocked={online && device.state?.currentLimitStatus === "OVERCURRENT"}
                 unavailableReason={relayDisabled ? t("relayPendingBenchTest") : !online ? d("relayOffline") : undefined}
                 onConfirmed={refreshDevice}
               />

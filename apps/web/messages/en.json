@@ -23,6 +23,7 @@
     "relayUnconfirmed": "Timed out while waiting for the device to report the requested state.",
     "on":"On","off":"Off","online":"Online","offline":"Offline","pending":"Changing…","failed":"Could not change device state"},
   "CurrentLimit": {
+    "tripLocked": "Overcurrent tripped. Turn-on remains locked until the ESP32 restarts. Find and fix the cause before restoring power.",
     "title": "Current limit",
     "description": "The ESP32 requests relay OFF when a PZEM reading exceeds the limit. Turn it on manually after resolving the cause.",
     "unsupported": "Update the ESP32 firmware to set a current limit.",

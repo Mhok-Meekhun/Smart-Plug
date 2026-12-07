@@ -13,6 +13,7 @@ export function PowerToggle({
   unavailable = false,
   unavailableReason,
   currentLimitPending = false,
+  tripLocked = false,
   appearance = "switch",
 }: {
   deviceId: string;
@@ -22,6 +23,7 @@ export function PowerToggle({
   unavailable?: boolean;
   unavailableReason?: string | undefined;
   currentLimitPending?: boolean;
+  tripLocked?: boolean;
   appearance?: "switch" | "buttons";
 }) {
   const t = useTranslations("Device");
@@ -61,6 +63,7 @@ export function PowerToggle({
           else if (result.failureCode === "METER_PF_INVALID") setError(t("relayMeterPfInvalid"));
           else if (result.failureCode === "CURRENT_LIMIT_PENDING") setError(limit("waiting"));
           else if (result.failureCode === "CURRENT_LIMIT_NOT_READY") setError(limit("turnOnBlocked"));
+          else if (result.failureCode === "OVERCURRENT_LATCHED") setError(limit("tripLocked"));
           else if (result.failureCode === "STORAGE_ERROR") setError(limit("storageError"));
           else setError(t("failed"));
           return;
@@ -85,7 +88,7 @@ export function PowerToggle({
   }, [deviceId, limit, onConfirmed, t, waitingFor]);
 
   function requestState(desired: boolean) {
-    if (pending || waitingFor != null || unavailable || (desired && currentLimitPending) ||
+    if (pending || waitingFor != null || unavailable || (desired && (currentLimitPending || tripLocked)) ||
         (appearance !== "buttons" && desired === relayState)) return;
     setError(undefined);
     startTransition(async () => {
@@ -130,7 +133,7 @@ export function PowerToggle({
         </div>
         <div className="mt-3 grid grid-cols-2 gap-2">
           <button type="button" className="relay-action relay-action-on"
-            onClick={() => requestState(true)} disabled={busy || unavailable || currentLimitPending}
+            onClick={() => requestState(true)} disabled={busy || unavailable || currentLimitPending || tripLocked}
             aria-describedby={unavailableReason ? reasonId : undefined}>
             <Power size={16} aria-hidden="true" />
             {t("relayTurnOn")}
@@ -144,6 +147,7 @@ export function PowerToggle({
         </div>
         {unavailableReason ? <p id={reasonId} className="mt-3 text-sm leading-relaxed text-white/85">{unavailableReason}</p> : null}
         {!unavailable && currentLimitPending && <p className="mt-3 text-sm text-white/85">{limit("waiting")}</p>}
+        {!unavailable && tripLocked && <p role="status" className="mt-3 text-sm text-white/85">{limit("tripLocked")}</p>}
         {busy ? <p role="status" className="mt-3 flex items-center gap-2 text-sm text-white/85">
           <LoaderCircle size={16} aria-hidden="true" className="animate-spin" />
           {pending ? t("pending") : t("relayWaiting")}
