@@ -62,7 +62,7 @@ export class SchedulesService {
             room: { select: { name: true } },
           },
         },
-        executions: { orderBy: { scheduledFor: "desc" }, take: 1 },
+        executions: { orderBy: { scheduledFor: "desc" }, take: 1, include: { command: { select: { status: true, acknowledgedAt: true, failureCode: true } } } },
       },
       orderBy: [
         { enabled: "desc" },
@@ -99,7 +99,7 @@ export class SchedulesService {
         id: input.deviceId,
         home: { members: { some: { userId, role: "OWNER" } } },
       },
-      select: { id: true, type: true },
+      select: { id: true, type: true, lifecycleStatus: true, firmwareVersion: true },
     });
     if (!device) {
       throw new NotFoundException({
@@ -108,7 +108,11 @@ export class SchedulesService {
       });
     }
 
-    if (device.type === "TELEMETRY_SMART_PLUG") {
+    if (device.type === "TELEMETRY_SMART_PLUG" && !(
+      device.id === process.env.RELAY_PILOT_DEVICE_ID &&
+      device.lifecycleStatus === "ACTIVE" &&
+      ["esp32-relay-pilot-1", "esp32-current-limit-1"].includes(device.firmwareVersion ?? "")
+    )) {
       throw new BadRequestException({
         code: "RELAY_CONTROL_DISABLED",
         messageKey: "errors.relayControlDisabled",
@@ -206,7 +210,7 @@ export class SchedulesService {
             room: { select: { name: true } },
           },
         },
-        executions: { orderBy: { scheduledFor: "desc" }, take: 1 },
+        executions: { orderBy: { scheduledFor: "desc" }, take: 1, include: { command: { select: { status: true, acknowledgedAt: true, failureCode: true } } } },
       },
     });
   }

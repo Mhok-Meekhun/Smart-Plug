@@ -38,6 +38,7 @@ interface DueSchedule {
   local_time: string | null;
   weekdays: number[];
   next_run_at: Date;
+  eligible: boolean;
 }
 
 export class IotWorker {
@@ -237,7 +238,7 @@ export class IotWorker {
   private async runOutbox() {
     while (!this.stopping) {
       try {
-        if (!this.config.TELEMETRY_ONLY) await this.executeDueSchedule();
+        if (!this.config.TELEMETRY_ONLY || this.config.RELAY_PILOT_ENABLED) await this.executeDueSchedule();
         if (!this.config.TELEMETRY_ONLY || this.config.RELAY_PILOT_ENABLED) {
           const scope = this.config.RELAY_PILOT_ENABLED ? this.config.MQTT_DEVICE_ID! : null;
           await this.timeoutExpired(scope);
@@ -382,13 +383,24 @@ export class IotWorker {
     try {
       await client.query("begin");
       const result = await client.query<DueSchedule>(`
-        select id, device_id, created_by, kind, desired_relay_state,
-          timezone, local_time::text, weekdays, next_run_at
-        from public.device_schedules
-        where enabled=true and next_run_at <= now()
-        order by next_run_at
-        for update skip locked limit 1
-      `);
+        select sch.id, sch.device_id, sch.created_by, sch.kind, sch.desired_relay_state,
+          sch.timezone, sch.local_time::text, sch.weekdays, sch.next_run_at,
+          (sch.next_run_at > now() - interval '10 seconds'
+            and d.lifecycle_status='ACTIVE' and st.connection_status='ONLINE'
+            and st.last_seen_at > now() - interval '45 seconds'
+            and exists (select 1 from public.home_members hm where hm.home_id=d.home_id and hm.user_id=sch.created_by and hm.role='OWNER')
+            and (d.type <> 'TELEMETRY_SMART_PLUG' or (d.id=$1::uuid and d.firmware_version in ('esp32-relay-pilot-1', 'esp32-current-limit-1')))
+            and (not sch.desired_relay_state or d.current_limit_ma is null
+              or st.current_limit_status='DISARMED'
+              or (d.firmware_version='esp32-current-limit-1' and d.current_limit_revision=st.applied_limit_revision))) as eligible
+        from public.device_schedules sch
+        join public.devices d on d.id=sch.device_id
+        left join public.device_states st on st.device_id=d.id
+        where sch.enabled=true and sch.next_run_at <= now()
+          and ($1::uuid is null or sch.device_id=$1)
+        order by sch.next_run_at
+        for update of sch skip locked limit 1
+      `, [this.config.TELEMETRY_ONLY ? this.config.MQTT_DEVICE_ID : null]);
       const schedule = result.rows[0];
       if (!schedule) { await client.query("commit"); return; }
 
@@ -398,13 +410,15 @@ export class IotWorker {
         returning id
       `, [schedule.id, schedule.next_run_at]);
 
-      if (execution.rows[0]) {
+      if (execution.rows[0] && (!schedule.eligible || !this.mqttReady)) {
+        await client.query("update public.schedule_executions set status='SKIPPED', failure_message='Schedule missed, device offline, protection pending, or broker unavailable', completed_at=now() where id=$1", [execution.rows[0].id]);
+      } else if (execution.rows[0]) {
         const idempotencyKey = `schedule:${schedule.id}:${schedule.next_run_at.toISOString()}`;
         const command = await client.query<{ id: string }>(`
           insert into public.device_commands
             (device_id, requested_by, desired_relay_state, idempotency_key, expires_at)
-          values ($1,$2,$3,$4,now()+interval '30 seconds') returning id
-        `, [schedule.device_id, schedule.created_by, schedule.desired_relay_state, idempotencyKey]);
+          values ($1,$2,$3,$4,$5::timestamptz+interval '10 seconds') returning id
+        `, [schedule.device_id, schedule.created_by, schedule.desired_relay_state, idempotencyKey, schedule.next_run_at]);
         const commandId = command.rows[0]?.id;
         if (!commandId) throw new Error("Schedule command was not created");
         await client.query("insert into public.device_command_outbox(command_id) values ($1)", [commandId]);

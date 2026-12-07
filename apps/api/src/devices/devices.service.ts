@@ -131,6 +131,7 @@ export class DevicesService {
         icon: true,
         firmwareVersion: true,
         lifecycleStatus: true,
+        home: { select: { members: { where: { userId }, select: { role: true } } } },
         room: { select: { name: true } },
         state: {
           select: {
@@ -149,6 +150,7 @@ export class DevicesService {
 
     return devices.map((device) => ({
       ...device,
+      relayPilotEnabled: device.type === "TELEMETRY_SMART_PLUG" && canUseRelayPilot(device),
       state: device.state
         ? {
             ...device.state,

@@ -1,5 +1,5 @@
 import { BadRequestException } from "@nestjs/common";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PrismaService } from "../database/prisma.service.js";
 import { SchedulesService } from "./schedules.service.js";
 
@@ -8,6 +8,20 @@ const deviceId = "0af11e45-676d-4ac2-8d45-867ddb0e0e90";
 const scheduleId = "c166d1b2-a493-486f-b973-c51ff64e542e";
 
 describe("SchedulesService", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("allows the authorized active relay pilot but rejects another physical plug", async () => {
+    vi.stubEnv("RELAY_PILOT_DEVICE_ID", deviceId);
+    const findFirst = vi.fn().mockResolvedValue({ id: deviceId, type: "TELEMETRY_SMART_PLUG", lifecycleStatus: "ACTIVE", firmwareVersion: "esp32-current-limit-1" });
+    const create = vi.fn().mockResolvedValue({ id: scheduleId });
+    const service = new SchedulesService({ device: { findFirst }, deviceSchedule: { create } } as unknown as PrismaService);
+    const input = { kind: "ONCE" as const, deviceId, name: "Test", desiredRelayState: false, timezone: "Asia/Bangkok", executeAt: "2099-08-18T22:30:00+07:00" };
+    await service.create(userId, input);
+    expect(create).toHaveBeenCalledOnce();
+    findFirst.mockResolvedValue({ id: "another-device", type: "TELEMETRY_SMART_PLUG", lifecycleStatus: "ACTIVE", firmwareVersion: "esp32-current-limit-1" });
+    await expect(service.create(userId, input)).rejects.toBeInstanceOf(BadRequestException);
+    expect(create).toHaveBeenCalledOnce();
+  });
   it("creates a future one-time schedule with the normalized empty weekday array", async () => {
     const create = vi.fn().mockResolvedValue({ id: scheduleId });
     const prisma = {

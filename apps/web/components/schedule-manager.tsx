@@ -28,12 +28,13 @@ import { Link } from "../i18n/navigation";
 import { apiRequest } from "../lib/api-client";
 import { roomName } from "../lib/rooms";
 import { ApplianceIcon } from "./appliance-icon";
-import { demoMode } from "../lib/supabase/config";
+import { ScheduleExperiment } from "./schedule-experiment";
 
 type Device = {
   id: string;
   name: string;
   type: string;
+  relayPilotEnabled?: boolean;
   room: { name: string } | null;
 };
 type Execution = {
@@ -41,6 +42,7 @@ type Execution = {
   scheduledFor: string;
   status: "PENDING" | "COMMAND_CREATED" | "FAILED" | "SKIPPED";
   failureMessage: string | null;
+  command?: { status: string; acknowledgedAt: string | null; failureCode: string | null } | null;
 };
 type Schedule = {
   id: string;
@@ -95,7 +97,7 @@ export function ScheduleManager() {
       apiRequest<Schedule[]>("/v1/schedules"),
     ])
       .then(([deviceItems, scheduleItems]) => {
-        setDevices(deviceItems.filter((device) => device.type !== "TELEMETRY_SMART_PLUG"));
+        setDevices(deviceItems.filter((device) => device.type !== "TELEMETRY_SMART_PLUG" || device.relayPilotEnabled));
         setSchedules(scheduleItems);
       })
       .catch(() => setLoadFailed(true))
@@ -104,7 +106,6 @@ export function ScheduleManager() {
 
   useEffect(() => {
     load();
-    if (!demoMode()) return;
     const timer = setInterval(() => load(true), 5_000);
     return () => clearInterval(timer);
   }, [load]);
@@ -482,9 +483,7 @@ export function ScheduleManager() {
                   <span className="flex items-center gap-1 text-[#7a857c]">
                     <History size={13} />
                     {latestExecution
-                      ? t("lastExecution", {
-                          status: t(`status${latestExecution.status}`),
-                        })
+                      ? `${t("lastExecution", { status: t(`status${latestExecution.status}`) })}${latestExecution.command ? ` · ${latestExecution.command.status}${latestExecution.command.acknowledgedAt ? ` · ${new Date(latestExecution.command.acknowledgedAt).toLocaleString(locale, { timeZone: "Asia/Bangkok" })}` : ""}` : ""}`
                       : t("noExecutions")}
                   </span>
                 </div>
@@ -493,6 +492,7 @@ export function ScheduleManager() {
           })
         )}
       </div>
+      <div className="lg:col-span-2"><ScheduleExperiment /></div>
     </div>
   );
 }
