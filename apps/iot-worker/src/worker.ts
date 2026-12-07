@@ -14,6 +14,7 @@ import { Pool } from "pg";
 import { z } from "zod";
 import type { WorkerConfig } from "./config.js";
 import { RealtimePublisher } from "./realtime.js";
+import { canSyncCurrentLimit } from "./limit-sync.js";
 
 const uuidSchema = z.string().uuid();
 const sleep = (milliseconds: number) => new Promise((resolve) => setTimeout(resolve, milliseconds));
@@ -47,9 +48,18 @@ export class IotWorker {
   private mqttReady = false;
   private lastMaintenanceAt = 0;
   private lastCurrentLimitSyncAt = 0;
+  private readonly deviceBootTimes = new Map<string, number>();
+  private readonly deviceBootLimitRevisions = new Map<string, number>();
 
   constructor(private readonly config: WorkerConfig) {
-    this.pool = new Pool({ connectionString: config.DATABASE_URL, max: 10 });
+    this.pool = new Pool({
+      connectionString: config.DATABASE_URL,
+      max: 3,
+      connectionTimeoutMillis: 5_000,
+      idleTimeoutMillis: 10_000,
+      query_timeout: 8_000,
+      keepAlive: true,
+    });
     this.realtime = new RealtimePublisher(config.SUPABASE_URL, config.SUPABASE_SECRET_KEY);
     this.mqtt = mqtt.connect(config.MQTT_URL, {
       username: config.MQTT_USERNAME,
@@ -148,6 +158,11 @@ export class IotWorker {
   }
 
   private async ingestState(message: z.infer<typeof deviceStatePayloadSchema>) {
+    const priorBoot = this.deviceBootTimes.get(message.deviceId);
+    if (message.bootTimestampMs && priorBoot && message.bootTimestampMs > priorBoot) {
+      this.deviceBootTimes.delete(message.deviceId);
+      this.deviceBootLimitRevisions.delete(message.deviceId);
+    }
     const result = await this.pool.query<{ home_id: string }>(`
       insert into public.device_states
         (device_id, connection_status, relay_state, voltage_v, current_a, power_w, energy_kwh, sequence, last_seen_at,
@@ -165,6 +180,15 @@ export class IotWorker {
     `, [message.deviceId, message.relayState, message.voltageV ?? null, message.currentA ?? null, message.powerW ?? null, message.energyKwh ?? null, message.sequence,
       message.appliedLimitRevision ?? null, message.currentLimitStatus ?? null]);
     const homeId = result.rows[0]?.home_id;
+    if (homeId && message.currentLimitStatus === "DISARMED" && message.bootTimestampMs &&
+        this.deviceBootTimes.get(message.deviceId) !== message.bootTimestampMs) {
+      const { rows: [device] } = await this.pool.query<{ current_limit_revision: number }>(
+        "select current_limit_revision from public.devices where id=$1", [message.deviceId]);
+      if (device) {
+        this.deviceBootLimitRevisions.set(message.deviceId, device.current_limit_revision);
+        this.deviceBootTimes.set(message.deviceId, message.bootTimestampMs);
+      }
+    }
     if (homeId) await this.realtime.publish(homeId, "device.state", { deviceId: message.deviceId, relayState: message.relayState, sequence: message.sequence });
   }
 
@@ -234,8 +258,8 @@ export class IotWorker {
   }
 
   private async syncCurrentLimit(deviceId: string) {
-    const { rows: [device] } = await this.pool.query<{ current_limit_ma: number; current_limit_revision: number }>(`
-      select d.current_limit_ma, d.current_limit_revision
+    const { rows: [device] } = await this.pool.query<{ current_limit_ma: number; current_limit_revision: number; current_limit_status: string | null }>(`
+      select d.current_limit_ma, d.current_limit_revision, s.current_limit_status
       from public.devices d join public.device_states s on s.device_id=d.id
       where d.id=$1 and d.firmware_version='esp32-current-limit-1' and d.lifecycle_status='ACTIVE'
         and d.current_limit_ma is not null and s.connection_status='ONLINE'
@@ -243,6 +267,10 @@ export class IotWorker {
         and d.current_limit_revision is distinct from s.applied_limit_revision
     `, [deviceId]);
     if (!device) return;
+    // A worker restart also establishes a new baseline: a pending setting may
+    // need to be saved again, but an old setting is never silently rearmed.
+    if (!canSyncCurrentLimit(device.current_limit_status, device.current_limit_revision,
+      this.deviceBootTimes.get(deviceId), this.deviceBootLimitRevisions.get(deviceId))) return;
     await this.publishCommand(deviceId, {
       schemaVersion: 1, deviceId, type: "SET_CURRENT_LIMIT",
       currentLimitMa: device.current_limit_ma, revision: device.current_limit_revision,
@@ -258,7 +286,7 @@ export class IotWorker {
         left join public.device_states s on s.device_id=d.id
         where o.published_at is null and o.available_at <= now() and c.status='PENDING'
           and c.expires_at > now() and ($1::uuid is null or c.device_id=$1)
-          and (not c.desired_relay_state or d.current_limit_ma is null or
+          and (not c.desired_relay_state or d.current_limit_ma is null or s.current_limit_status='DISARMED' or
             (d.firmware_version='esp32-current-limit-1' and d.current_limit_revision=s.applied_limit_revision))
           and (o.locked_at is null or o.locked_at < now() - interval '8 seconds')
         order by o.available_at for update of o skip locked limit 1

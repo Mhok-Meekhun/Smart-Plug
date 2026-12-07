@@ -328,7 +328,7 @@ export function DeviceDetail({ deviceId }: { deviceId: string }) {
                 initialState={relayDisabled || !online ? null : device.state?.relayState ?? null}
                 demo={demoMode()}
                 unavailable={relayDisabled || !online}
-                currentLimitPending={device.currentLimitMa != null && (
+                currentLimitPending={device.currentLimitMa != null && device.state?.currentLimitStatus !== "DISARMED" && (
                   device.firmwareVersion !== "esp32-current-limit-1" ||
                   device.currentLimitRevision !== device.state?.appliedLimitRevision
                 )}
@@ -349,7 +349,7 @@ export function DeviceDetail({ deviceId }: { deviceId: string }) {
           limitMa={device.currentLimitMa ?? null}
           supported={device.firmwareVersion === "esp32-current-limit-1"}
           canEdit={!!device.relayPilotEnabled}
-          confirmed={online && device.currentLimitRevision === device.state?.appliedLimitRevision}
+          confirmed={online && device.state?.currentLimitStatus !== "DISARMED" && device.currentLimitRevision === device.state?.appliedLimitRevision}
           status={online ? device.state?.currentLimitStatus : null}
           save={async (currentLimitMa) => setDevice(await apiRequest<Device>(`/v1/devices/${device.id}/current-limit`, {
             method: "PATCH", body: JSON.stringify({ currentLimitMa }),

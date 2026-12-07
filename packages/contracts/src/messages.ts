@@ -25,7 +25,8 @@ export const deviceStatePayloadSchema = messageEnvelopeSchema.extend({
   sequence: z.number().int().nonnegative(),
   relayState: z.boolean(),
   appliedLimitRevision: z.number().int().min(0).max(2_147_483_647).optional(),
-  currentLimitStatus: z.enum(["READY", "OVERCURRENT", "METER_UNAVAILABLE", "STORAGE_ERROR"]).optional(),
+  currentLimitStatus: z.enum(["DISARMED", "READY", "OVERCURRENT", "METER_UNAVAILABLE", "STORAGE_ERROR"]).optional(),
+  bootTimestampMs: z.number().int().nonnegative().safe().optional(),
   ...electricalMetricsSchema.partial().shape
 });
 

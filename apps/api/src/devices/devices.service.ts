@@ -290,7 +290,7 @@ export class DevicesService {
         home: { select: { members: { where: { userId }, select: { role: true } } } },
         currentLimitMa: true,
         currentLimitRevision: true,
-        state: { select: { connectionStatus: true, lastSeenAt: true, appliedLimitRevision: true } },
+        state: { select: { connectionStatus: true, lastSeenAt: true, appliedLimitRevision: true, currentLimitStatus: true } },
       },
     });
     if (!device) {
@@ -322,7 +322,7 @@ export class DevicesService {
     }
 
     const requestedAt = new Date();
-    if (pilot && desiredRelayState && device.currentLimitMa != null && (
+    if (pilot && desiredRelayState && device.currentLimitMa != null && device.state?.currentLimitStatus !== "DISARMED" && (
       device.firmwareVersion !== "esp32-current-limit-1" ||
       device.currentLimitRevision !== device.state?.appliedLimitRevision
     )) {

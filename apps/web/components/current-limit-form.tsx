@@ -52,7 +52,7 @@ export function CurrentLimitForm({ maxCurrentA, limitMa, supported, canEdit, con
             <div className="flex min-w-28 flex-1 items-center rounded-xl border border-[#c7d3ce] bg-white focus-within:ring-2 focus-within:ring-[#315f72]">
             <input id={inputId} name="currentLimitA" type="number" inputMode="decimal" required
               min={0.02} max={maxCurrentA} step={0.001}
-              value={draft ?? (limitMa == null ? "" : String(limitMa / 1000))}
+              value={draft ?? (limitMa == null || status === "DISARMED" ? "" : String(limitMa / 1000))}
               onChange={(event) => setDraft(event.target.value)} disabled={saving || !supported || !canEdit}
               placeholder={t("placeholder")}
               className="min-w-0 flex-1 rounded-xl bg-transparent px-3 py-2 text-sm outline-none" />
@@ -64,7 +64,8 @@ export function CurrentLimitForm({ maxCurrentA, limitMa, supported, canEdit, con
           </div>
           <p className="mt-2 text-xs text-[#556573]">{t("range", { max: maxCurrentA })}</p>
         </form>
-      {limitMa != null && <p role="status" className="mt-3 text-sm">{t(confirmed ? "active" : "pending", { limit: limitMa / 1000 })}</p>}
+      {status === "DISARMED" && <p role="status" className="mt-3 text-sm font-bold text-[#9f2d20]">{t("disarmed")}</p>}
+      {status !== "DISARMED" && limitMa != null && <p role="status" className="mt-3 text-sm">{t(confirmed ? "active" : "pending", { limit: limitMa / 1000 })}</p>}
       {supported && status === "OVERCURRENT" && <p role="status" className="mt-2 text-sm text-[#9f2d20]">{t("tripped")}</p>}
       {supported && status === "METER_UNAVAILABLE" && <p role="status" className="mt-2 text-sm text-[#9f2d20]">{t("meterUnavailable")}</p>}
       {supported && status === "STORAGE_ERROR" && <p role="status" className="mt-2 text-sm text-[#9f2d20]">{t("storageError")}</p>}
