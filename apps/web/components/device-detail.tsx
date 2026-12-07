@@ -341,6 +341,21 @@ export function DeviceDetail({ deviceId }: { deviceId: string }) {
         </div>
       </section>
 
+      {telemetryOnly && <div className="mt-6">
+        <CurrentLimitForm
+          key={device.id}
+          maxCurrentA={Math.min(device.ratedCurrentA, 10)}
+          limitMa={device.currentLimitMa ?? null}
+          supported={device.firmwareVersion === "esp32-current-limit-1"}
+          canEdit={!!device.relayPilotEnabled}
+          confirmed={online && device.currentLimitRevision === device.state?.appliedLimitRevision}
+          status={online ? device.state?.currentLimitStatus : null}
+          save={async (currentLimitMa) => setDevice(await apiRequest<Device>(`/v1/devices/${device.id}/current-limit`, {
+            method: "PATCH", body: JSON.stringify({ currentLimitMa }),
+          }))}
+        />
+      </div>}
+
       <section className="stagger-in mt-6 grid grid-cols-2 gap-3 lg:grid-cols-4">
         {metrics.map(({ label, value, unit, icon: Icon, tone }) => (
           <article
@@ -399,20 +414,6 @@ export function DeviceDetail({ deviceId }: { deviceId: string }) {
           </div>
         </section>
         <div className="space-y-5">
-          {telemetryOnly && (
-            <CurrentLimitForm
-              key={device.id}
-              maxCurrentA={Math.min(device.ratedCurrentA, 10)}
-              limitMa={device.currentLimitMa ?? null}
-              supported={device.firmwareVersion === "esp32-current-limit-1"}
-              canEdit={!!device.relayPilotEnabled}
-              confirmed={online && device.currentLimitRevision === device.state?.appliedLimitRevision}
-              status={online ? device.state?.currentLimitStatus : null}
-              save={async (currentLimitMa) => setDevice(await apiRequest<Device>(`/v1/devices/${device.id}/current-limit`, {
-                method: "PATCH", body: JSON.stringify({ currentLimitMa }),
-              }))}
-            />
-          )}
           {telemetryOnly ? (
             <section className="panel p-5 md:p-6">
               <h2 className="font-black">Device ID</h2>
