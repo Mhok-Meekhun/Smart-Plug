@@ -55,6 +55,7 @@ export function PowerToggle({
         if (cancelled) return;
         if (result.status === "ACKNOWLEDGED") {
           setWaitingFor(undefined);
+          setRelayState(command.desired);
           onConfirmed?.(command.desired);
           return;
         }
@@ -110,7 +111,7 @@ export function PowerToggle({
         if (demo || (command.confirmed && command.desiredRelayState === desired)) {
           setRelayState(desired);
           onConfirmed?.(desired);
-        } else if (appearance === "buttons") {
+        } else {
           setWaitingFor({ id: command.commandId, desired, deadline: Date.now() + 35_000 });
         }
       } catch {
@@ -164,25 +165,27 @@ export function PowerToggle({
     );
   }
 
+  const busy = pending || waitingFor != null;
+
   return (
     <div className="flex flex-col items-end gap-1">
       <button
         type="button"
         onClick={() => requestState(!relayState)}
-        disabled={pending || unavailable}
+        disabled={busy || unavailable}
         role="switch"
         aria-checked={relayState ?? false}
         aria-label={label ?? t(relayState ? "on" : "off")}
         className={`relative h-8 w-13 rounded-full transition-colors duration-300 ${relayState ? "bg-[#259d48]" : "bg-[#dce3de]"} disabled:opacity-60`}
       >
         <span className={`absolute top-1 grid size-6 place-items-center rounded-full bg-white shadow-sm transition-[left] duration-300 ${relayState ? "left-6" : "left-1"}`}>
-          {pending ? <LoaderCircle size={13} className="animate-spin text-[#249b47]" aria-hidden="true" /> : null}
+          {busy ? <LoaderCircle size={13} className="animate-spin text-[#249b47]" aria-hidden="true" /> : null}
         </span>
       </button>
       <span
         className={`text-[.68rem] font-bold ${relayState ? "text-[#18813a]" : "text-[#7a847c]"}`}
       >
-        {pending ? t("pending") : relayState ? t("on") : t("off")}
+        {busy ? t("pending") : relayState == null ? "—" : relayState ? t("on") : t("off")}
       </span>
       {error ? (
         <span

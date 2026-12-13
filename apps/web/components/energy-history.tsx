@@ -5,6 +5,8 @@ import { useLocale, useTranslations } from "next-intl";
 import { useCallback, useEffect, useMemo, useState, type ComponentProps } from "react";
 import { Link } from "../i18n/navigation";
 import { apiRequest } from "../lib/api-client";
+import { deviceDisplayName, isConnectedDevice } from "../lib/device-display";
+import { demoMode } from "../lib/supabase/config";
 import { ApplianceIcon } from "./appliance-icon";
 import { EnergyChart } from "./energy-chart";
 
@@ -57,7 +59,8 @@ export function EnergyHistory() {
       .then(([homeItems, deviceItems]) => {
         if (!active) return;
         setHomes(homeItems);
-        setDevices(deviceItems);
+        setDevices(deviceItems.filter((device) => demoMode() || isConnectedDevice(device))
+          .map((device) => ({ ...device, name: deviceDisplayName(device) })));
         const firstHome = homeItems[0]?.id ?? "";
         setHomeId(firstHome);
         setDeviceId("");
@@ -142,7 +145,7 @@ export function EnergyHistory() {
         <option value="">{t("allDevices")}</option>
         {visibleDevices.map((device) => (
           <option key={device.id} value={device.id}>
-            {device.name}{device.type === "SIMULATED_SMART_PLUG" ? ` · ${t("simulated")}` : ""}
+            {device.name}
           </option>
         ))}
       </EnergyFilterSelect>

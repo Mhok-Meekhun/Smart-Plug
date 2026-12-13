@@ -29,7 +29,7 @@ import { apiRequest } from "../lib/api-client";
 import { demoMode } from "../lib/supabase/config";
 import { roomName } from "../lib/rooms";
 import { ApplianceIcon } from "./appliance-icon";
-import { ScheduleExperiment } from "./schedule-experiment";
+import { deviceDisplayName, isConnectedDevice } from "../lib/device-display";
 
 type Device = {
   id: string;
@@ -98,8 +98,10 @@ export function ScheduleManager() {
       apiRequest<Schedule[]>("/v1/schedules"),
     ])
       .then(([deviceItems, scheduleItems]) => {
-        setDevices(deviceItems.filter((device) => device.type !== "TELEMETRY_SMART_PLUG" || device.relayPilotEnabled));
-        setSchedules(scheduleItems);
+        setDevices(deviceItems.filter((device) =>
+          (demoMode() || isConnectedDevice(device)) && (device.type !== "TELEMETRY_SMART_PLUG" || device.relayPilotEnabled),
+        ));
+        setSchedules(scheduleItems.filter((schedule) => demoMode() || isConnectedDevice(schedule.device)));
       })
       .catch(() => setLoadFailed(true))
       .finally(() => { if (!background) setLoading(false); });
@@ -275,7 +277,7 @@ export function ScheduleManager() {
                       </span>
                     </div>
                     <p className="mt-1 text-xs text-[#46545d]">
-                      <ApplianceIcon name={schedule.device.name} size={32} /> {schedule.device.name}
+                      <ApplianceIcon name={deviceDisplayName(schedule.device)} size={32} /> {deviceDisplayName(schedule.device)}
                       {schedule.device.room ? (
                         <>
                           <MapPin className="mx-1 inline" size={12} />
@@ -384,7 +386,7 @@ export function ScheduleManager() {
             >
               {devices.map((device) => (
                 <option key={device.id} value={device.id}>
-                  {device.name}
+                  {deviceDisplayName(device)}
                   {device.room ? ` · ${roomName(device.room, locale)}` : ""}
                 </option>
               ))}
@@ -495,7 +497,6 @@ export function ScheduleManager() {
           </button>
         </form>
       </section>
-      <div className="lg:col-span-2"><ScheduleExperiment /></div>
     </div>
   );
 }

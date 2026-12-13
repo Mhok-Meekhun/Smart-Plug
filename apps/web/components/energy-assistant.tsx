@@ -5,6 +5,7 @@ import Image from "next/image";
 import { useLocale, useTranslations } from "next-intl";
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { Link } from "../i18n/navigation";
+import { deviceDisplayName, isConnectedDevice } from "../lib/device-display";
 import { apiRequest } from "../lib/api-client";
 import {
   assistantFallback, canControlDevice, interpretCommand, isClockTime, resolveAssistantChoice, routineConflict, routineDays,
@@ -95,7 +96,8 @@ export function EnergyAssistant({ demo, embedded = false, entryMode, onPoseChang
         if (!active) return;
         setLiveEnabled(status?.enabled === true);
         setHomes(homeItems);
-        setDevices(deviceItems);
+        setDevices(deviceItems.filter((device) => demo || isConnectedDevice(device))
+          .map((device) => ({ ...device, name: deviceDisplayName(device) })));
         setHomeId(current => homeItems.some(item => item.id === current) ? current : homeItems[0]?.id ?? "");
         setLoadState("ready");
       })
@@ -230,7 +232,9 @@ export function EnergyAssistant({ demo, embedded = false, entryMode, onPoseChang
         setSaving(true);
         setPose("thinking");
         try {
-          const latest = await apiRequest<AssistantDevice[]>("/v1/devices");
+          const latest = (await apiRequest<AssistantDevice[]>("/v1/devices"))
+            .filter((device) => demo || isConnectedDevice(device))
+            .map((device) => ({ ...device, name: deviceDisplayName(device) }));
           setDevices(latest);
           const inHome = latest.filter(device => device.homeId === requestedHome);
           const online = inHome.filter(device => device.state?.connectionStatus === "ONLINE");
@@ -329,7 +333,7 @@ export function EnergyAssistant({ demo, embedded = false, entryMode, onPoseChang
         if (result.confirmed || (!demo && result.commandId)) {
           recentRelay.current = { deviceId: current.id, expiresAt: Date.now() + 120_000 };
         }
-        const description = { device: displayLabel(current.name), action: t(draft.relayState ? "on" : "off") };
+        const description = { device: displayLabel(deviceDisplayName(current)), action: t(draft.relayState ? "on" : "off") };
         if (result.confirmed && result.desiredRelayState === draft.relayState) {
           tell(t(demo ? "relaySaved" : "liveRelayAck", description));
         } else if (!demo && result.commandId) {

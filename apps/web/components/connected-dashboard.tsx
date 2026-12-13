@@ -1,10 +1,8 @@
 "use client";
 
 import {
-  Activity,
   ArrowUpRight,
   House,
-  CalendarClock,
   LoaderCircle,
   ShieldAlert,
   X,
@@ -14,11 +12,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "../i18n/navigation";
 import { apiRequest } from "../lib/api-client";
 import { createClient } from "../lib/supabase/client";
-import { EnergyChart } from "./energy-chart";
 import { PowerToggle } from "./power-toggle";
 import { ApplianceLineIcon } from "./appliance-icon";
 import { HomeFloorPlan } from "./home-floor-plan";
-import { sampleDeviceAnchors } from "./sample-home-plan";
+import { deviceDisplayName, isConnectedDevice } from "../lib/device-display";
+import { sampleDeviceAnchors, unconnectedAppliances } from "./sample-home-plan";
 import { roomName, type RoomSummary } from "../lib/rooms";
 
 type Home = { id: string; name: string; currency: string };
@@ -28,6 +26,7 @@ type Device = {
   roomId: string | null;
   name: string;
   type: string;
+  relayPilotEnabled?: boolean;
   room: { name: string } | null;
   state: {
     connectionStatus: "ONLINE" | "OFFLINE" | "CONNECTING" | "ERROR";
@@ -36,21 +35,11 @@ type Device = {
     lastSeenAt: string | null;
   } | null;
 };
-type Schedule = {
-  id: string;
-  deviceId: string;
-  name: string;
-  enabled: boolean;
-  nextRunAt: string | null;
-  desiredRelayState: boolean;
-  device: { name: string };
-};
-type EnergyPoint = { deviceId: string; bucketStart: string; energyKwh: number };
 type EnergyResponse = {
   energyKwh: number;
   estimatedCost: number | null;
   currency: string | null;
-  points: EnergyPoint[];
+  points: { energyKwh: number }[];
 };
 
 export function ConnectedDashboard({ demo }: { demo: boolean }) {
@@ -63,7 +52,6 @@ export function ConnectedDashboard({ demo }: { demo: boolean }) {
   const [selectedHomeId, setSelectedHomeId] = useState("");
   const [devices, setDevices] = useState<Device[]>([]);
   const [rooms, setRooms] = useState<RoomSummary[]>([]);
-  const [schedules, setSchedules] = useState<Schedule[]>([]);
   const [energy, setEnergy] = useState<EnergyResponse>();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
@@ -73,9 +61,13 @@ export function ConnectedDashboard({ demo }: { demo: boolean }) {
   const deviceDialog = useRef<HTMLDialogElement>(null);
   const selectedHeading = useRef<HTMLHeadingElement>(null);
   const deviceTrigger = useRef<HTMLButtonElement>(null);
-  const selectedDevice = devices.find((device) => device.id === selectedDeviceId);
+  const activeHome = homes.find((home) => home.id === selectedHomeId) ?? homes[0];
+  const homeId = activeHome?.id;
+  const appliances = !demo && homeId ? unconnectedAppliances(rooms, devices) : [];
+  const displayDevices: Device[] = [...devices, ...appliances.map((item) => ({ ...item, homeId: homeId ?? "" }))];
+  const selectedDevice = displayDevices.find((device) => device.id === selectedDeviceId);
   const currentDeviceId = selectedDevice?.id;
-  const otherDevices = devices.filter((device) => device.id !== currentDeviceId);
+  const otherDevices = displayDevices.filter((device) => device.id !== currentDeviceId);
 
   useEffect(() => {
     const stackedWorkspace = window.matchMedia("(max-width: 1023px)");
@@ -120,25 +112,25 @@ export function ConnectedDashboard({ demo }: { demo: boolean }) {
       if (!background) setLoading(true);
       setError(false);
       try {
-        const [homeItems, deviceItems, scheduleItems] = await Promise.all([
+        const [homeItems, deviceItems] = await Promise.all([
           apiRequest<Home[]>("/v1/homes"),
           apiRequest<Device[]>("/v1/devices"),
-          apiRequest<Schedule[]>("/v1/schedules"),
         ]);
         setHomes(homeItems);
         const homeId = homeItems.find((home) => home.id === selectedHomeId)?.id ?? homeItems[0]?.id;
-        const homeDevices = deviceItems.filter((device) => device.homeId === homeId);
+        const homeDevices = deviceItems
+          .filter((device) => device.homeId === homeId && (demo || isConnectedDevice(device)))
+          .map((device) => ({ ...device, name: deviceDisplayName(device) }));
         setDevices(homeDevices);
-        setSchedules(scheduleItems.filter((schedule) => homeDevices.some((device) => device.id === schedule.deviceId)));
         if (homeId) {
-          const to = new Date();
-          to.setUTCDate(to.getUTCDate() + 1);
-          to.setUTCHours(0, 0, 0, 0);
-          const from = new Date(to);
-          from.setUTCDate(from.getUTCDate() - 7);
+          const bangkokDate = new Intl.DateTimeFormat("en-CA", {
+            year: "numeric", month: "2-digit", day: "2-digit", timeZone: "Asia/Bangkok",
+          }).format(new Date());
+          const from = new Date(`${bangkokDate}T00:00:00+07:00`);
+          const to = new Date(from.getTime() + 86_400_000);
           const query = new URLSearchParams({
             homeId,
-            bucket: "DAY",
+            bucket: demo ? "DAY" : "HOUR",
             from: from.toISOString(),
             to: to.toISOString(),
           });
@@ -159,15 +151,15 @@ export function ConnectedDashboard({ demo }: { demo: boolean }) {
         if (!background) setLoading(false);
       }
     },
-    [selectedHomeId],
+    [demo, selectedHomeId],
   );
+
+  const refreshDevices = useCallback(() => void load(true), [load]);
 
   useEffect(() => {
     void load();
   }, [load]);
 
-  const activeHome = homes.find((home) => home.id === selectedHomeId) ?? homes[0];
-  const homeId = activeHome?.id;
   useEffect(() => {
     if (!homeId) return;
     if (demo) {
@@ -190,64 +182,17 @@ export function ConnectedDashboard({ demo }: { demo: boolean }) {
       .on("broadcast", { event: "device.availability" }, refresh)
       .on("broadcast", { event: "command.updated" }, refresh)
       .subscribe();
+    const fallback = setInterval(() => { if (!document.hidden) refresh(); }, 15_000);
     return () => {
+      clearInterval(fallback);
       if (timer) clearTimeout(timer);
       void client.removeChannel(channel);
     };
   }, [demo, homeId, load]);
 
-  const totalPower = devices.reduce(
-    (sum, device) => sum + (device.state?.powerW ?? 0),
-    0,
-  );
-  const onlineCount = devices.filter(
-    (device) => device.state?.connectionStatus === "ONLINE",
-  ).length;
-  const daily = new Map<string, number>();
-  const byDevice = new Map<string, number>();
-  for (const point of energy?.points ?? []) {
-    const key = point.bucketStart.slice(0, 10);
-    daily.set(key, (daily.get(key) ?? 0) + point.energyKwh);
-    byDevice.set(
-      point.deviceId,
-      (byDevice.get(point.deviceId) ?? 0) + point.energyKwh,
-    );
-  }
-  const todayKey = new Intl.DateTimeFormat("en-CA", {
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    timeZone: "Asia/Bangkok",
-  }).format(new Date());
-  const todayEnergy = daily.get(todayKey) ?? 0;
-  const tariffRate =
-    energy?.estimatedCost != null && energy.energyKwh > 0
-      ? energy.estimatedCost / energy.energyKwh
-      : null;
-  const todayCost = tariffRate == null ? null : todayEnergy * tariffRate;
-  const chartData = [...daily.entries()]
-    .sort(([left], [right]) => left.localeCompare(right))
-    .map(([day, value]) => ({
-      label: new Intl.DateTimeFormat(locale, {
-        day: "numeric",
-        month: "short",
-        timeZone: "Asia/Bangkok",
-      }).format(new Date(`${day}T00:00:00Z`)),
-      value,
-    }));
-  const weeklyAverage = chartData.length
-    ? (energy?.energyKwh ?? 0) / chartData.length
-    : 0;
-  const topDeviceId = [...byDevice.entries()].sort(
-    (left, right) => right[1] - left[1],
-  )[0]?.[0];
-  const topDevice = devices.find((device) => device.id === topDeviceId);
-  const nextSchedule = schedules
-    .filter((schedule) => schedule.enabled && schedule.nextRunAt)
-    .sort((left, right) =>
-      String(left.nextRunAt).localeCompare(String(right.nextRunAt)),
-    )[0];
-
+  const onlineDevices = devices.filter((device) => device.state?.connectionStatus === "ONLINE");
+  const liveReadings = onlineDevices.flatMap((device) => device.state?.powerW ?? []);
+  const totalPower = liveReadings.reduce((sum, power) => sum + power, 0);
   function selectDevice(id: string, trigger: HTMLButtonElement) {
     deviceTrigger.current = trigger;
     if (id === currentDeviceId) {
@@ -265,29 +210,28 @@ export function ConnectedDashboard({ demo }: { demo: boolean }) {
   }
 
   function renderDevicePower(device: Device) {
-    if (device.type === "TELEMETRY_SMART_PLUG") {
-      return <span className="dashboard-monitor">{detailText("telemetryOnly")}</span>;
-    }
+    if (device.type === "UNCONNECTED_APPLIANCE" ||
+        (device.type === "TELEMETRY_SMART_PLUG" && !device.relayPilotEnabled)) return null;
     return (
       <PowerToggle
         key={device.id}
         deviceId={device.id}
         label={t("devicePower", { name: device.name })}
-        initialState={device.state?.relayState ?? false}
+        initialState={device.state?.relayState ?? null}
         demo={demo}
-        unavailable={demo && device.state?.connectionStatus !== "ONLINE"}
-        onConfirmed={() => void load(true)}
+        unavailable={device.state?.connectionStatus !== "ONLINE"}
+        onConfirmed={refreshDevices}
       />
     );
   }
 
   const metrics = [
-    { label: t("livePower"), value: number.format(totalPower), unit: "W" },
-    { label: t("online"), value: `${onlineCount} / ${devices.length}`, unit: "" },
-    { label: t("todayEnergy"), value: number.format(todayEnergy), unit: "kWh" },
+    { label: t("livePower"), value: liveReadings.length ? number.format(totalPower) : "—", unit: "W" },
+    { label: t("online"), value: `${onlineDevices.length} / ${devices.length}`, unit: "" },
+    { label: t("todayEnergy"), value: energy?.points.length ? number.format(energy.energyKwh) : "—", unit: "kWh" },
     {
       label: t("estimatedCost"),
-      value: todayCost == null ? "—" : number.format(todayCost),
+      value: energy?.points.length && energy.estimatedCost != null ? number.format(energy.estimatedCost) : "—",
       unit: energy?.currency ?? activeHome?.currency ?? "THB",
     },
   ];
@@ -312,7 +256,8 @@ export function ConnectedDashboard({ demo }: { demo: boolean }) {
       </main>
     );
 
-  const sampleLayout = demo && homeId === "demo-home";
+  const sampleLayout = Boolean(homeId);
+  const selectedIsPlaceholder = selectedDevice?.type === "UNCONNECTED_APPLIANCE";
   const selectionPanel = (
     <section
       id="dashboard-selected-device"
@@ -349,10 +294,11 @@ export function ConnectedDashboard({ demo }: { demo: boolean }) {
               <X size={17} aria-hidden="true" />
             </button>
           </div>
+          {selectedIsPlaceholder ? <p className="dashboard-device-meta">{d("notConnected")}</p> : <>
           <dl className="dashboard-selected-readings">
             <div className="dashboard-selected-power">
               <dt>{detailText("power")}</dt>
-              <dd>{selectedDevice.state?.powerW == null ? "—" : `${number.format(selectedDevice.state.powerW)} W`}</dd>
+              <dd>{selectedDevice.state?.connectionStatus !== "ONLINE" || selectedDevice.state.powerW == null ? "—" : `${number.format(selectedDevice.state.powerW)} W`}</dd>
             </div>
             <div>
               <dt>{t("connectionStatus")}</dt>
@@ -365,8 +311,9 @@ export function ConnectedDashboard({ demo }: { demo: boolean }) {
             </Link>
             {renderDevicePower(selectedDevice)}
           </div>
+          </>}
         </>
-      ) : <p className="dashboard-selection-hint">{t("pickDevice")}</p>}
+      ) : null}
     </section>
   );
 
@@ -418,7 +365,7 @@ export function ConnectedDashboard({ demo }: { demo: boolean }) {
       <div className="dashboard-workspace">
         <HomeFloorPlan
           rooms={rooms}
-          devices={devices}
+          devices={displayDevices}
           locale={locale}
           sampleLayout={sampleLayout}
           selectedDeviceId={currentDeviceId}
@@ -426,7 +373,7 @@ export function ConnectedDashboard({ demo }: { demo: boolean }) {
         />
 
         <div className="dashboard-device-column">
-          {devices.length > 0 && (useDeviceSheet ? (
+          {displayDevices.length > 0 && (useDeviceSheet ? (
             selectedDevice ? (
               <dialog
                 ref={deviceDialog}
@@ -440,7 +387,7 @@ export function ConnectedDashboard({ demo }: { demo: boolean }) {
                 {selectionPanel}
               </dialog>
             ) : <div id="dashboard-selected-device" hidden />
-          ) : selectionPanel)}
+          ) : selectedDevice ? selectionPanel : <div id="dashboard-selected-device" hidden />)}
 
           {(!selectedDevice || otherDevices.length > 0) && (
             <section className="dashboard-device-panel" aria-labelledby="dashboard-devices-title">
@@ -450,7 +397,7 @@ export function ConnectedDashboard({ demo }: { demo: boolean }) {
                   {t("viewAll")} <ArrowUpRight size={16} aria-hidden="true" />
                 </Link>
               </div>
-              {devices.length === 0 ? (
+              {displayDevices.length === 0 ? (
                 <div className="dashboard-empty">
                   <p>{t("empty")}</p>
                   <Link href="/devices/add" className="dashboard-action">{t("addDevice")}</Link>
@@ -459,7 +406,8 @@ export function ConnectedDashboard({ demo }: { demo: boolean }) {
                 <ul className="dashboard-device-list">
                   {otherDevices.map((device) => {
                     const online = device.state?.connectionStatus === "ONLINE";
-                    const powerW = device.state?.powerW;
+                    const powerW = online ? device.state?.powerW : null;
+                    const placeholder = device.type === "UNCONNECTED_APPLIANCE";
                     return (
                       <li key={device.id} className="dashboard-device-row">
                         <span className="dashboard-device-icon">
@@ -469,11 +417,11 @@ export function ConnectedDashboard({ demo }: { demo: boolean }) {
                           />
                         </span>
                         <div className="dashboard-device-info">
-                          <Link href={`/devices/${device.id}`} className="dashboard-device-link">{device.name}</Link>
+                          {placeholder ? <span className="dashboard-device-link">{device.name}</span> : <Link href={`/devices/${device.id}`} className="dashboard-device-link">{device.name}</Link>}
                           {(device.room || !online || powerW != null) && (
                             <p className="dashboard-device-meta">
                               {device.room && <span>{roomName(device.room, locale)}</span>}
-                              {!online && <span className="dashboard-device-offline">{d("offline")}</span>}
+                              {!online && <span className="dashboard-device-offline">{d(placeholder ? "notConnected" : "offline")}</span>}
                               {powerW != null && <span>{number.format(powerW)} W</span>}
                             </p>
                           )}
@@ -488,40 +436,6 @@ export function ConnectedDashboard({ demo }: { demo: boolean }) {
           )}
         </div>
 
-        <section className="dashboard-card dashboard-energy" aria-labelledby="dashboard-energy-title">
-          <div className="dashboard-card-heading">
-            <div>
-              <h2 id="dashboard-energy-title">{t("lastSevenDays")}</h2>
-              <p>{t("weeklyAverage")}: {number.format(weeklyAverage)} kWh</p>
-            </div>
-            <Link href="/energy" className="dashboard-link">
-              {t("energyDetails")} <ArrowUpRight size={16} aria-hidden="true" />
-            </Link>
-          </div>
-          <div className="dashboard-chart">
-            {chartData.length ? (
-              <EnergyChart data={chartData} />
-            ) : (
-              <p className="dashboard-empty">{t("noEnergy")}</p>
-            )}
-          </div>
-          <dl className="dashboard-notes">
-            {topDevice && (
-              <div>
-                <dt><Activity size={17} aria-hidden="true" />{t("topConsumer")}</dt>
-                <dd><Link href={`/devices/${topDevice.id}`} className="dashboard-device-link">{topDevice.name}</Link></dd>
-              </div>
-            )}
-            <div>
-              <dt><CalendarClock size={17} aria-hidden="true" />{t("nextSchedule")}</dt>
-              <dd>
-                {nextSchedule?.nextRunAt
-                  ? `${nextSchedule.name} · ${dateTime.format(new Date(nextSchedule.nextRunAt))}`
-                  : t("noSchedule")}
-              </dd>
-            </div>
-          </dl>
-        </section>
       </div>
     </main>
   );

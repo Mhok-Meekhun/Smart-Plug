@@ -1,3 +1,4 @@
+import "./dashboard/dashboard.css";
 import "./assistant/assistant.css";
 import "./assistant/dock.css";
 import { AppShell } from "../../../components/app-shell";

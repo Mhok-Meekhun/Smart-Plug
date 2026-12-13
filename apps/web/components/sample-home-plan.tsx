@@ -3,6 +3,7 @@ import {
   Monitor, Refrigerator, WashingMachine, type LucideIcon,
 } from "lucide-react";
 import type { ReactNode } from "react";
+import { roomCategories, roomKind, type RoomSummary } from "../lib/rooms";
 
 export const sampleRoomAnchors = [
   { id: "demo-room-0", x: 171, y: 425 },
@@ -26,6 +27,39 @@ export const sampleDeviceAnchors: Readonly<Partial<Record<string, Placement>>> =
   "demo-dining-light": { roomId: "demo-room-4", x: 396, y: 360, icon: Lightbulb },
   "demo-washer": { roomId: "demo-room-5", x: 609, y: 372, icon: WashingMachine },
 };
+
+const applianceNames = {
+  "demo-tv": "Smart TV",
+  "demo-fan": "Ceiling fan",
+  "demo-lamp": "Floor lamp",
+  "demo-fridge": "Refrigerator",
+  "demo-kettle": "Electric kettle",
+  "demo-ac": "Air conditioner",
+  "demo-microwave": "Microwave",
+  "demo-dining-light": "Dining lamp",
+  "demo-washer": "Washing machine",
+};
+
+export function roomsForPlan(rooms: RoomSummary[]) {
+  return roomCategories.map((category, index) => ({
+    ...sampleRoomAnchors[index]!,
+    room: rooms.find((room) => roomKind(room) === category.key) ?? {
+      id: sampleRoomAnchors[index]!.id, name: category.en, icon: category.key,
+    },
+  }));
+}
+
+export function unconnectedAppliances(rooms: RoomSummary[], devices: { name: string; roomId: string | null }[]) {
+  const plan = roomsForPlan(rooms);
+  return Object.entries(applianceNames).flatMap(([id, name]) => {
+    const anchor = sampleDeviceAnchors[id]!;
+    const { room } = plan.find((entry) => entry.id === anchor.roomId)!;
+    if (devices.some((device) => device.roomId === room.id && device.name.toLowerCase() === name.toLowerCase())) {
+      return [];
+    }
+    return [{ id, name, roomId: room.id, room, type: "UNCONNECTED_APPLIANCE", state: null }];
+  });
+}
 
 export function samplePlanPosition(x: number, y: number) {
   return { left: `${x / 7.2}%`, top: `${y / 5}%` };

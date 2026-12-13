@@ -1,10 +1,10 @@
-import { ArrowUpRight } from "lucide-react";
+import { ArrowUpRight, type LucideIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { Link } from "../i18n/navigation";
 import { roomKind, roomName, type RoomSummary } from "../lib/rooms";
 import { ApplianceLineIcon } from "./appliance-icon";
 import {
-  SampleHomePlan, sampleDeviceAnchors, samplePlanPosition, sampleRoomAnchors,
+  SampleHomePlan, roomsForPlan, sampleDeviceAnchors, samplePlanPosition,
 } from "./sample-home-plan";
 
 type FloorDevice = {
@@ -26,24 +26,38 @@ export function HomeFloorPlan({ rooms, devices, locale, sampleLayout, selectedDe
   onSelectDevice: SelectDevice;
 }) {
   const thai = locale === "th";
-  const roomIds = new Set(rooms.map(({ id }) => id));
+  const planRooms = roomsForPlan(rooms);
+  const allRooms = [...rooms, ...planRooms.map(({ room }) => room).filter(({ id }) => !rooms.some((room) => room.id === id))];
+  const roomIds = new Set(allRooms.map(({ id }) => id));
   const unassigned = devices.filter(({ roomId }) => !roomId || !roomIds.has(roomId));
-  const sections = rooms.map((room) => ({
+  const sections = allRooms.map((room) => ({
     id: room.id,
     name: roomName(room, locale),
     kind: roomKind(room),
     devices: devices.filter(({ roomId }) => roomId === room.id),
   }));
 
-  const showSamplePlan = sampleLayout && sampleRoomAnchors.every(({ id }) => roomIds.has(id));
-  const markers = showSamplePlan ? devices.flatMap((device) => {
-    const anchor = sampleDeviceAnchors[device.id];
-    return anchor && device.roomId === anchor.roomId ? [{ device, anchor }] : [];
+  const planDevicePositions = [
+    { x: 157, y: 265 }, { x: 425, y: 60 }, { x: 165, y: 125 },
+    { x: 640, y: 285 }, { x: 484, y: 414 }, { x: 566, y: 416 },
+  ];
+  const placedRooms = new Set<string>();
+  const markers = sampleLayout ? devices.flatMap<{ device: FloorDevice; anchor: { x: number; y: number; icon?: LucideIcon | undefined } }>((device) => {
+    const roomIndex = planRooms.findIndex(({ room }) => room.id === device.roomId);
+    if (roomIndex === -1) return [];
+    const position = sampleDeviceAnchors[device.id];
+    if (position && position.roomId === planRooms[roomIndex]?.id) {
+      return [{ device, anchor: position }];
+    }
+    const roomId = planRooms[roomIndex]!.room.id;
+    if (placedRooms.has(roomId)) return [];
+    placedRooms.add(roomId);
+    return [{ device, anchor: { ...planDevicePositions[roomIndex]!, icon: undefined } }];
   }) : [];
   const markerIds = new Set(markers.map(({ device }) => device.id));
-  const remainingRooms = showSamplePlan ? sections.flatMap((room) => {
+  const remainingRooms = sampleLayout ? sections.flatMap((room) => {
     const remainingDevices = room.devices.filter(({ id }) => !markerIds.has(id));
-    const roomOnPlan = sampleRoomAnchors.some(({ id }) => id === room.id);
+    const roomOnPlan = planRooms.some((entry) => entry.room.id === room.id);
     return !roomOnPlan || remainingDevices.length > 0 ? [{ ...room, devices: remainingDevices }] : [];
   }) : sections;
 
@@ -62,20 +76,20 @@ export function HomeFloorPlan({ rooms, devices, locale, sampleLayout, selectedDe
           <span><i data-state="offline" />{thai ? "ออฟไลน์" : "Offline"}</span>
         </div>
       )}
-      {showSamplePlan && (
+      {sampleLayout && (
         <SampleHomePlan>
-          {sampleRoomAnchors.map(({ id, x, y }) => {
-            const room = sections.find((item) => item.id === id);
+          {planRooms.map(({ room: planRoom, x, y }) => {
+            const room = sections.find((item) => item.id === planRoom.id);
             if (!room) return null;
-            const label = id === "demo-room-5" && room.name === "Laundry room" ? "Laundry" : room.name;
+            const label = room.kind === "laundry" && room.name === "Laundry room" ? "Laundry" : room.name;
             return (
               <Link
-                key={id}
+                key={room.id}
                 className="sample-room-label"
                 data-room={room.kind}
                 style={samplePlanPosition(x, y)}
                 aria-label={label === room.name ? undefined : room.name}
-                href={{ pathname: "/devices", query: { room: id } }}
+                href={{ pathname: "/devices", query: { room: room.id } }}
               >
                 <span>{label}</span>
               </Link>
@@ -104,7 +118,7 @@ export function HomeFloorPlan({ rooms, devices, locale, sampleLayout, selectedDe
         </SampleHomePlan>
       )}
       {remainingRooms.length > 0 && (
-        <div className={showSamplePlan ? "floor-plan-grid mt-3" : "floor-plan-grid"}>
+        <div className={sampleLayout ? "floor-plan-grid mt-3" : "floor-plan-grid"}>
           {remainingRooms.map((room) => (
             <section
               key={room.id}
@@ -152,13 +166,6 @@ export function HomeFloorPlan({ rooms, devices, locale, sampleLayout, selectedDe
           ))}
         </ul>
       </section>}
-      {sections.length > 0 && (
-        <p className="dashboard-map-note">
-          {showSamplePlan
-            ? (thai ? "ผังตัวอย่าง" : "Sample floor plan")
-            : (thai ? "ผังจำลอง ไม่อิงมาตราส่วน" : "Schematic layout, not to scale")}
-        </p>
-      )}
     </section>
   );
 }
@@ -180,7 +187,7 @@ function FloorDeviceButton({
   const online = device.state?.connectionStatus === "ONLINE";
   const active = online && device.state?.relayState;
   const telemetryOnly = device.type === "TELEMETRY_SMART_PLUG";
-  const status = online
+  const status = device.type === "UNCONNECTED_APPLIANCE" ? (thai ? "ยังไม่เชื่อมต่อ" : "Not connected") : online
     ? telemetryOnly ? (thai ? "ออนไลน์" : "Online") : active ? (thai ? "เปิด" : "On") : (thai ? "ปิด" : "Off")
     : (thai ? "ออฟไลน์" : "Offline");
   const state = online ? active ? "active" : "off" : "offline";

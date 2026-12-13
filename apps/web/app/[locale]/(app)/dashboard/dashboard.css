@@ -63,7 +63,7 @@
   display: grid;
   align-items: start;
   grid-template-columns: minmax(0, 1fr);
-  grid-template-areas: "floor" "devices" "energy";
+  grid-template-areas: "floor" "devices";
   gap: 1.5rem;
 }
 
@@ -927,8 +927,7 @@
 
   .dashboard-workspace {
     grid-template-columns: minmax(0, 1fr) minmax(15rem, 26%);
-    grid-template-areas: "floor devices" "energy devices";
-    grid-template-rows: auto 1fr;
+    grid-template-areas: "floor devices";
     gap: clamp(1.25rem, 2vw, 2rem);
   }
 

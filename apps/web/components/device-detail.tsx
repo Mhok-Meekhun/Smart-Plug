@@ -2,11 +2,8 @@
 
 import {
   ArrowLeft,
-  CalendarClock,
-  Clock3,
   LoaderCircle,
   MapPin,
-  ShieldCheck,
   Wifi,
   WifiOff,
 } from "lucide-react";
@@ -16,11 +13,10 @@ import { Link } from "../i18n/navigation";
 import { apiRequest } from "../lib/api-client";
 import { createClient } from "../lib/supabase/client";
 import { demoMode } from "../lib/supabase/config";
-import { EnergyChart } from "./energy-chart";
 import { PowerToggle } from "./power-toggle";
 import { ApplianceIcon } from "./appliance-icon";
 import { roomName } from "../lib/rooms";
-import { CurrentLimitForm } from "./current-limit-form";
+import { deviceDisplayName } from "../lib/device-display";
 
 type Device = {
   id: string;
@@ -32,10 +28,8 @@ type Device = {
   ratedCurrentA: number;
   currentLimitMa?: number | null;
   currentLimitRevision?: number;
-  frequencyHz?: number | null;
+  sessionEnergyKwh?: number | null;
   powerFactor?: number | null;
-  phaseRelation?: string | null;
-  reactiveMagnitudeVar?: number | null;
   measurementReceivedAt?: string | null;
   lifecycleStatus: string;
   home: { name: string; timezone: string; currency: string };
@@ -45,6 +39,7 @@ type Device = {
     relayState: boolean;
     appliedLimitRevision?: number | null;
     currentLimitStatus?: string | null;
+    energyKwh?: number | null;
     voltageV: number | null;
     currentA: number | null;
     powerW: number | null;
@@ -52,35 +47,15 @@ type Device = {
     updatedAt: string;
   } | null;
 };
-type EnergyResponse = {
-  energyKwh: number;
-  estimatedCost: number | null;
-  currency: string | null;
-  points: Array<{ bucketStart: string; energyKwh: number }>;
-};
-type Schedule = {
-  id: string;
-  name: string;
-  enabled: boolean;
-  nextRunAt: string | null;
-  desiredRelayState: boolean;
-};
-
 export function DeviceDetail({ deviceId }: { deviceId: string }) {
   const t = useTranslations("DeviceDetail");
   const d = useTranslations("Device");
   const locale = useLocale();
   const [device, setDevice] = useState<Device>();
-  const [energy, setEnergy] = useState<EnergyResponse>();
-  const [schedules, setSchedules] = useState<Schedule[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
   const number = useMemo(
     () => new Intl.NumberFormat(locale, { maximumFractionDigits: 3 }),
-    [locale],
-  );
-  const frequencyNumber = useMemo(
-    () => new Intl.NumberFormat(locale, { minimumFractionDigits: 1, maximumFractionDigits: 1 }),
     [locale],
   );
   const dateTime = useMemo(
@@ -98,26 +73,7 @@ export function DeviceDetail({ deviceId }: { deviceId: string }) {
       if (!background) setLoading(true);
       setError(false);
       try {
-        const item = await apiRequest<Device>(`/v1/devices/${deviceId}`);
-        setDevice(item);
-        const to = new Date();
-        to.setUTCDate(to.getUTCDate() + 1);
-        to.setUTCHours(0, 0, 0, 0);
-        const from = new Date(to);
-        from.setUTCDate(from.getUTCDate() - 7);
-        const energyQuery = new URLSearchParams({
-          homeId: item.homeId,
-          deviceId: item.id,
-          bucket: "DAY",
-          from: from.toISOString(),
-          to: to.toISOString(),
-        });
-        const [energyData, scheduleItems] = await Promise.all([
-          apiRequest<EnergyResponse>(`/v1/energy?${energyQuery}`),
-          apiRequest<Schedule[]>(`/v1/schedules?deviceId=${item.id}`),
-        ]);
-        setEnergy(energyData);
-        setSchedules(scheduleItems);
+        setDevice(await apiRequest<Device>(`/v1/devices/${deviceId}`));
       } catch {
         setError(true);
       } finally {
@@ -199,28 +155,11 @@ export function DeviceDetail({ deviceId }: { deviceId: string }) {
   const relayDisabled = telemetryOnly && !device.relayPilotEnabled;
   const measurementAt = device.measurementReceivedAt;
   const fresh = !telemetryOnly || (measurementAt != null && Date.now() - Date.parse(measurementAt) < 20_000);
-  const readings = telemetryOnly && !fresh ? null : device.state;
+  const readings = online && fresh ? device.state : null;
   const powerW = online ? readings?.powerW : null;
   const measuredPf = device.powerFactor;
   const powerFactor = online && fresh && measuredPf != null && Number.isFinite(measuredPf) &&
     measuredPf >= 0 && measuredPf <= 1 ? measuredPf : null;
-  const phaseLabel = powerFactor == null ? undefined :
-    device.phaseRelation === "leading_assumed" ? t("leadingAssumed") :
-    device.phaseRelation === "lagging_assumed" ? t("laggingAssumed") :
-    powerFactor >= 0.995 ? t("nearUnity") : t("phaseUnknown");
-  const chartData = (energy?.points ?? []).map((point) => ({
-    label: new Intl.DateTimeFormat(locale, {
-      day: "numeric",
-      month: "short",
-      timeZone: "Asia/Bangkok",
-    }).format(new Date(point.bucketStart)),
-    value: point.energyKwh,
-  }));
-  const nextSchedule = schedules
-    .filter((schedule) => schedule.enabled && schedule.nextRunAt)
-    .sort((left, right) =>
-      String(left.nextRunAt).localeCompare(String(right.nextRunAt)),
-    )[0];
   const metrics = [
     {
       label: t("voltage"),
@@ -237,14 +176,9 @@ export function DeviceDetail({ deviceId }: { deviceId: string }) {
       value: readings?.powerW,
       unit: "W",
     },
-    ...(telemetryOnly ? [
-      { label: t("frequency"), value: online && fresh ? device.frequencyHz : null, unit: "Hz" },
-      { label: t("reactiveMagnitude"), value: online && fresh ? device.reactiveMagnitudeVar : null, unit: "var" },
-    ] : []),
-    ...(telemetryOnly || simulated || device.powerFactor != null ? [
-      { label: t("powerFactor"), value: powerFactor, note: telemetryOnly ? phaseLabel : undefined, unit: "" },
-      { label: t("equivalentAngle"), value: powerFactor == null ? null : Math.round(Math.acos(powerFactor) * 1800 / Math.PI) / 10, unit: "°" },
-    ] : []),
+    { label: t(telemetryOnly ? "sessionEnergy" : "meterEnergy"), value: telemetryOnly ? (readings ? device.sessionEnergyKwh : null) : readings?.energyKwh, unit: "kWh" },
+    { label: t("powerFactor"), value: powerFactor, unit: "" },
+    { label: t("equivalentAngle"), value: powerFactor == null ? null : Math.round(Math.acos(powerFactor) * 1800 / Math.PI) / 10, unit: "°" },
   ];
 
   return (
@@ -256,27 +190,18 @@ export function DeviceDetail({ deviceId }: { deviceId: string }) {
         <ArrowLeft size={17} />
         {t("back")}
       </Link>
-      {telemetryOnly && <Link href={`/devices/${deviceId}/energy-test`} className="ml-4 inline-flex items-center gap-2 text-sm font-bold text-[#285b70] underline underline-offset-4">
-        <Clock3 size={17} /> {locale === "th" ? "ทดสอบพลังงาน" : "Energy monitoring test"}
-      </Link>}
       <section className="panel device-overview mt-5 p-5 md:p-7">
         <div className="grid items-start gap-5 lg:grid-cols-[1fr_minmax(17rem,.8fr)]">
           <div className="flex items-start gap-4">
             <span className="grid size-18 shrink-0 place-items-center rounded-xl bg-[#f0f2f3]">
-              <ApplianceIcon size={62} name={device.name} />
+              <ApplianceIcon size={62} name={deviceDisplayName(device)} />
             </span>
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
                 <h1 className="min-w-0 break-words text-3xl font-black tracking-[-.04em] md:text-5xl">
-                  {device.name}
+                  {deviceDisplayName(device)}
                 </h1>
-                {simulated ? (
-                  <span className="rounded-full bg-violet-50 px-3 py-1 text-xs font-bold text-violet-800">
-                    {t("simulated")}
-                  </span>
-                ) : telemetryOnly ? (
-                  <span className="rounded-full bg-[#f0f2f3] px-3 py-1 text-xs font-bold text-[#0e3545]">{t("telemetryOnly")}</span>
-                ) : null}
+                {simulated && <span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-bold">{t("simulated")}</span>}
               </div>
               <p className="mt-3 flex flex-wrap items-center gap-2 text-sm text-[#46545d]">
                 <MapPin size={15} />
@@ -296,10 +221,6 @@ export function DeviceDetail({ deviceId }: { deviceId: string }) {
                     : t("never")}
                 </span>
               </div>
-              {telemetryOnly && <p className="mt-3 text-xs font-bold text-[#46545d]">
-                {!measurementAt ? t("awaitingReading") : t("lastMeasurement", { time: dateTime.format(new Date(measurementAt)) })}
-                {measurementAt && !fresh ? ` · ${t("readingStale")}` : ""}
-              </p>}
             </div>
           </div>
           <div className="min-w-0">
@@ -322,121 +243,23 @@ export function DeviceDetail({ deviceId }: { deviceId: string }) {
                 unavailableReason={relayDisabled ? t("relayPendingBenchTest") : !online ? d("relayOffline") : undefined}
                 onConfirmed={refreshDevice}
               />
-              {device.relayPilotEnabled ? <p className="mt-2 text-center text-xs text-[#46545d]">{t("relayGpioPilot")}</p> : null}
             </div>
           </div>
         </div>
       </section>
 
-      {telemetryOnly && <div className="mt-6">
-        <CurrentLimitForm
-          key={device.id}
-          maxCurrentA={Math.min(device.ratedCurrentA, 10)}
-          limitMa={device.currentLimitMa ?? null}
-          supported={device.firmwareVersion === "esp32-current-limit-1"}
-          canEdit={!!device.relayPilotEnabled}
-          confirmed={online && device.state?.currentLimitStatus !== "DISARMED" && device.currentLimitRevision === device.state?.appliedLimitRevision}
-          status={online ? device.state?.currentLimitStatus : null}
-          save={async (currentLimitMa) => setDevice(await apiRequest<Device>(`/v1/devices/${device.id}/current-limit`, {
-            method: "PATCH", body: JSON.stringify({ currentLimitMa }),
-          }))}
-        />
-      </div>}
-
       <dl className="device-meter mt-6 grid grid-cols-2 overflow-hidden rounded-2xl border border-(--ui-line) bg-(--ui-line) gap-px lg:grid-cols-3">
-        {metrics.map(({ label, value, unit, note }) => (
+        {metrics.map(({ label, value, unit }) => (
           <div key={label} className="min-w-0 bg-(--ui-surface) px-4 py-3 sm:px-5 sm:py-4">
             <dt className="text-sm font-medium text-(--ui-muted)">{label}</dt>
             <dd className="mt-1 break-words text-xl font-semibold text-(--ui-navy) tabular-nums">
-              {value == null || !Number.isFinite(value) ? "—" : (unit === "Hz" || unit === "var" ? frequencyNumber : number).format(value)}
+              {value == null || !Number.isFinite(value) ? "—" : number.format(value)}
               {unit && <span className="ml-1 text-xs font-medium text-(--ui-muted)">{unit}</span>}
-              {note && <span className="block text-xs font-medium text-(--ui-muted)">{note}</span>}
             </dd>
           </div>
         ))}
       </dl>
 
-      <div className="mt-6 grid gap-6 lg:grid-cols-[1.2fr_.8fr]">
-        <section className="panel p-5 md:p-7">
-          <div className="flex items-start justify-between gap-3">
-            <div>
-              <h2 className="text-xl font-black">{t("energyHistory")}</h2>
-              <p className="mt-1 text-xs text-[#46545d]">
-                {t("sevenDayTotal")}: {number.format(energy?.energyKwh ?? 0)}{" "}
-                kWh
-              </p>
-              {energy?.estimatedCost != null && (
-                <p className="mt-2 text-sm font-bold text-[#315f72]">
-                  {locale === "th" ? "ค่าไฟ 7 วันโดยประมาณ" : "7-day estimated cost"}{" · "}
-                  {new Intl.NumberFormat(locale, { style: "currency", currency: energy.currency ?? "THB" }).format(energy.estimatedCost)}
-                </p>
-              )}
-            </div>
-            <Link
-              href="/energy"
-              className="rounded-xl bg-[#e6f2f6] px-3 py-2 text-xs font-bold text-[#315f72]"
-            >
-              {t("allEnergy")}
-            </Link>
-          </div>
-          <div className="mt-4">
-            {chartData.length ? (
-              <EnergyChart data={chartData} />
-            ) : (
-              <div className="flex h-64 items-center justify-center text-center text-sm font-semibold text-[#46545d]">
-                {t("noEnergy")}
-              </div>
-            )}
-          </div>
-        </section>
-        <div className="space-y-5">
-          {telemetryOnly ? (
-            <section className="panel p-5 md:p-6">
-              <h2 className="font-black">Device ID</h2>
-              <p className="mt-1 text-xs text-[#556573]">{t("deviceIdHelp")}</p>
-              <code className="mt-3 block break-all rounded-xl bg-[#f2f5f2] p-3 text-sm">{device.id}</code>
-            </section>
-          ) : <section className="panel p-5 md:p-6">
-            <div className="flex items-center gap-3">
-              <span className="grid size-10 place-items-center rounded-xl bg-[#e2f0f5] text-[#218d40]">
-                <CalendarClock size={19} />
-              </span>
-              <div>
-                <h2 className="font-black">{t("nextSchedule")}</h2>
-                <p className="mt-1 text-xs text-[#46545d]">
-                  {t("scheduleCount", { count: schedules.length })}
-                </p>
-              </div>
-            </div>
-            {nextSchedule?.nextRunAt ? (
-              <div className="mt-4 rounded-2xl bg-[#f5f8f5] p-4">
-                <p className="font-bold">{nextSchedule.name}</p>
-                <p className="mt-2 flex items-center gap-2 text-xs text-[#667169]">
-                  <Clock3 size={14} />
-                  {dateTime.format(new Date(nextSchedule.nextRunAt))}
-                </p>
-              </div>
-            ) : (
-              <p className="mt-4 text-sm text-[#46545d]">{t("noSchedule")}</p>
-            )}
-            <Link
-              href="/schedules"
-              className="mt-4 inline-flex text-sm font-bold text-[#315f72]"
-            >
-              {t("manageSchedules")}
-            </Link>
-          </section>}
-          <section className="panel flex gap-3 p-5 text-sm leading-6 text-[#4f6c56]">
-            <ShieldCheck className="mt-0.5 shrink-0 text-[#219442]" size={20} />
-            <div>
-              <p className="font-black">{t("safeStateTitle")}</p>
-              <p className="mt-1 text-xs leading-5">
-                {telemetryOnly ? t("phaseUnavailable") : simulated ? t("simulatedStateBody") : t("physicalStateBody")}
-              </p>
-            </div>
-          </section>
-        </div>
-      </div>
     </main>
   );
 }

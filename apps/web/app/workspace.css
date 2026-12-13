@@ -481,7 +481,7 @@ body {
   box-shadow: 0 0 0 2px var(--ui-navy);
 }
 
-.app-shell:has(.device-directory-page, .setup-device-page) .header-add {
+.app-shell:has(.setup-device-page) .header-add {
   display: none;
 }
 

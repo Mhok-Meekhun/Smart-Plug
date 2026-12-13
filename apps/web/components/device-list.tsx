@@ -3,7 +3,6 @@
 import {
   LoaderCircle,
   PlugZap,
-  Plus,
   WifiOff,
 } from "lucide-react";
 import { useLocale, useTranslations } from "next-intl";
@@ -12,7 +11,9 @@ import { Link } from "../i18n/navigation";
 import { apiRequest } from "../lib/api-client";
 import { demoMode } from "../lib/supabase/config";
 import { PowerToggle } from "./power-toggle";
-import { ApplianceIcon } from "./appliance-icon";
+import { deviceDisplayName, isConnectedDevice } from "../lib/device-display";
+import { sampleDeviceAnchors, unconnectedAppliances } from "./sample-home-plan";
+import { ApplianceLineIcon } from "./appliance-icon";
 import { roomName, type RoomSummary } from "../lib/rooms";
 
 type Device = {
@@ -20,6 +21,7 @@ type Device = {
   roomId: string | null;
   name: string;
   type: string;
+  relayPilotEnabled?: boolean;
   room: { name: string } | null;
   state: {
     connectionStatus: "ONLINE" | "OFFLINE" | "CONNECTING" | "ERROR";
@@ -31,34 +33,36 @@ type Device = {
 export function DeviceList({ initialRoomId = "" }: { initialRoomId?: string }) {
   const t = useTranslations("Devices");
   const deviceText = useTranslations("Device");
-  const detailText = useTranslations("DeviceDetail");
   const locale = useLocale();
   const [devices, setDevices] = useState<Device[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
   const [room, setRoom] = useState(initialRoomId);
   const [catalog, setCatalog] = useState<RoomSummary[]>([]);
+  const [hasHome, setHasHome] = useState(false);
   const number = new Intl.NumberFormat(locale, { maximumFractionDigits: 2 });
 
   const load = useCallback((background = false) => {
     if (!background) setLoading(true);
     setError(false);
     apiRequest<Device[]>("/v1/devices")
-      .then(setDevices)
+      .then((items) => setDevices(items.filter((device) => demoMode() || isConnectedDevice(device))))
       .catch(() => setError(true))
       .finally(() => { if (!background) setLoading(false); });
   }, []);
 
   useEffect(() => {
     load();
-    if (!demoMode()) return;
-    const timer = setInterval(() => load(true), 5_000);
+    const timer = setInterval(() => { if (!document.hidden) load(true); }, demoMode() ? 5_000 : 15_000);
     return () => clearInterval(timer);
   }, [load]);
   useEffect(() => {
     let active = true;
     apiRequest<{ id: string }[]>("/v1/homes")
-      .then((homes) => Promise.all(homes.map(({ id }) => apiRequest<RoomSummary[]>(`/v1/homes/${id}/rooms`))))
+      .then((homes) => {
+        if (active) setHasHome(homes.length > 0);
+        return Promise.all(homes.map(({ id }) => apiRequest<RoomSummary[]>(`/v1/homes/${id}/rooms`)));
+      })
       .then((groups) => { if (active) setCatalog(groups.flat()); })
       .catch(() => { /* Device room labels remain available. */ });
     return () => { active = false; };
@@ -69,8 +73,15 @@ export function DeviceList({ initialRoomId = "" }: { initialRoomId?: string }) {
       rooms.set(device.roomId, { id: device.roomId, ...device.room });
     }
   }
-  const visibleDevices = devices.filter((device) => !room || device.roomId === room);
   const demo = demoMode();
+  const displayDevices: Device[] = [...devices, ...(!demo && hasHome ? unconnectedAppliances(catalog, devices) : [])];
+  for (const device of displayDevices) {
+    if (device.room && device.roomId && !rooms.has(device.roomId)) {
+      rooms.set(device.roomId, { id: device.roomId, ...device.room });
+    }
+  }
+  const visibleDevices = displayDevices.filter((device) => !room || device.roomId === room);
+  const refresh = useCallback(() => load(true), [load]);
 
   return (
     <main className="device-directory-page mx-auto max-w-6xl px-5 py-8 md:px-8 lg:px-10 lg:py-12">
@@ -78,13 +89,6 @@ export function DeviceList({ initialRoomId = "" }: { initialRoomId?: string }) {
         <h1 className="text-3xl font-black tracking-[-.04em] md:text-5xl">
           {t("title")}
         </h1>
-        <Link
-          href="/devices/add"
-          className="inline-flex h-12 items-center justify-center gap-2 rounded-2xl bg-[#0e3545] px-5 font-bold text-white shadow-lg shadow-green-900/15"
-        >
-          <Plus size={18} />
-          {t("add")}
-        </Link>
       </div>
 
       {loading ? (
@@ -105,7 +109,7 @@ export function DeviceList({ initialRoomId = "" }: { initialRoomId?: string }) {
           </button>
         </div>
       ) : null}
-      {!loading && !error && devices.length === 0 ? (
+      {!loading && !error && displayDevices.length === 0 ? (
         <div className="panel mt-7 flex min-h-72 flex-col items-center justify-center p-8 text-center">
           <span className="grid size-16 place-items-center rounded-3xl bg-[#e2f0f5] text-[#219442]">
             <PlugZap size={30} />
@@ -123,7 +127,7 @@ export function DeviceList({ initialRoomId = "" }: { initialRoomId?: string }) {
         </div>
       ) : null}
 
-      {!loading && !error && devices.length > 0 ? (
+      {!loading && !error && displayDevices.length > 0 ? (
         <label className="device-directory-filter">
           <span>{locale === "th" ? "ห้อง" : "Room"}</span>
           <select value={room} onChange={(event) => setRoom(event.target.value)}>
@@ -135,51 +139,42 @@ export function DeviceList({ initialRoomId = "" }: { initialRoomId?: string }) {
         </label>
       ) : null}
 
-      {!loading && !error && devices.length > 0 ? (
-        <section className="panel mt-5 overflow-hidden" aria-label={t("title")}>
+      {!loading && !error && displayDevices.length > 0 ? (
+        <section className="mt-5" aria-label={t("title")}>
           {visibleDevices.length === 0 && (
             <p className="p-5 text-sm text-[#46545d]">
               {locale === "th" ? "ยังไม่มีอุปกรณ์ในห้องนี้" : "No appliances in this room yet"}
             </p>
           )}
-          <ul className="device-directory">
+          <ul className="dashboard-device-list">
             {visibleDevices.map((device) => {
               const online = device.state?.connectionStatus === "ONLINE";
+              const placeholder = device.type === "UNCONNECTED_APPLIANCE";
+              const canControl = !placeholder && (device.type !== "TELEMETRY_SMART_PLUG" || device.relayPilotEnabled);
+              const name = deviceDisplayName(device);
               return (
-                <li key={device.id} className="device-directory-row">
-                  <div className="device-directory-identity">
-                    <span className="device-directory-icon">
-                      <ApplianceIcon name={device.name} size={42} />
-                    </span>
-                    <div className="min-w-0">
-                      <Link href={`/devices/${device.id}`} className="device-directory-name">
-                        {device.name}
-                      </Link>
-                      <p>{device.room ? roomName(device.room, locale) : t("noRoom")}</p>
-                      {!demo && device.type === "SIMULATED_SMART_PLUG" && <p>{t("simulated")}</p>}
-                    </div>
-                  </div>
-                  <span className="device-directory-status">
-                    <span className={`status-dot ${online ? "is-online" : ""}`} aria-hidden="true" />
-                    {online ? deviceText("online") : deviceText("offline")}
+                <li key={device.id} className="dashboard-device-row">
+                  <span className="dashboard-device-icon">
+                    <ApplianceLineIcon name={name} icon={sampleDeviceAnchors[device.id]?.icon} />
                   </span>
-                  <strong className="device-directory-power">
-                    {device.state?.powerW == null ? "—" : `${number.format(device.state.powerW)} W`}
-                  </strong>
-                  <div className="device-directory-control">
-                    {device.type === "TELEMETRY_SMART_PLUG" ? (
-                      <span className="text-xs font-bold text-[#0e3545]">{detailText("telemetryOnly")}</span>
-                    ) : (
-                      <PowerToggle
-                        deviceId={device.id}
-                        label={locale === "th" ? `เปิดหรือปิด ${device.name}` : `Toggle power for ${device.name}`}
-                        initialState={Boolean(device.state?.relayState)}
-                        demo={demo}
-                        unavailable={demo && !online}
-                        onConfirmed={() => load(true)}
-                      />
+                  <div className="dashboard-device-info">
+                    {placeholder ? <span className="dashboard-device-link">{name}</span> : (
+                      <Link href={`/devices/${device.id}`} className="dashboard-device-link">{name}</Link>
                     )}
+                    <p className="dashboard-device-meta">
+                      <span>{device.room ? roomName(device.room, locale) : t("noRoom")}</span>
+                      {!online && <span className="dashboard-device-offline">{deviceText(placeholder ? "notConnected" : "offline")}</span>}
+                      {online && device.state?.powerW != null && <span>{number.format(device.state.powerW)} W</span>}
+                    </p>
                   </div>
+                  {canControl && <PowerToggle
+                    deviceId={device.id}
+                    label={name}
+                    initialState={device.state?.relayState ?? null}
+                    demo={demo}
+                    unavailable={!online}
+                    onConfirmed={refresh}
+                  />}
                 </li>
               );
             })}

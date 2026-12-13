@@ -10,7 +10,7 @@ export class EnergyService {
   constructor(private readonly prisma:PrismaService){}
   async history(userId:string,query:EnergyQuery){
     const points=await this.prisma.energyAggregate.findMany({
-      where:{device:{home:{members:{some:{userId}}},...(query.homeId?{homeId:query.homeId}:{}),...(query.deviceId?{id:query.deviceId}:{})},bucketSize:query.bucket,bucketStart:{gte:new Date(query.from),lt:new Date(query.to)}},
+      where:{device:{type:{not:"SIMULATED_SMART_PLUG"},home:{members:{some:{userId}}},...(query.homeId?{homeId:query.homeId}:{}),...(query.deviceId?{id:query.deviceId}:{})},bucketSize:query.bucket,bucketStart:{gte:new Date(query.from),lt:new Date(query.to)}},
       select:{deviceId:true,bucketStart:true,energyKwh:true,averagePowerW:true,peakPowerW:true,sampleCount:true},orderBy:{bucketStart:"asc"}
     });
     const energyKwh=points.reduce((sum,point)=>sum+point.energyKwh.toNumber(),0);
