@@ -24,10 +24,15 @@ describe("MQTT payload contracts", () => {
       energyKwh: 1.253,
       frequencyHz: 50,
       powerFactor: 0.98,
+      phaseRelation: "undetermined",
+      bootId: "0123abcd",
+      sessionEnergyKwh: 0.003,
       rssiDbm: -57
     };
 
     expect(telemetryPayloadSchema.parse(payload)).toEqual(payload);
+    const { phaseRelation, bootId, sessionEnergyKwh, ...legacy } = payload;
+    expect(telemetryPayloadSchema.parse(legacy)).toEqual(legacy);
     expect(
       telemetryPayloadSchema.safeParse({ ...payload, voltageV: 400 }).success
     ).toBe(false);

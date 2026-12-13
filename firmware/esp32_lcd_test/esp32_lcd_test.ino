@@ -2,6 +2,7 @@
 #include <LiquidCrystal_I2C.h>
 #include <PZEM004Tv30.h>
 #include <Preferences.h>
+#include <LittleFS.h>
 #include <WiFi.h>
 #include <WebServer.h>
 #include <atomic>
@@ -42,9 +43,30 @@ constexpr unsigned long SAMPLE_INTERVAL_MS = 2000, PAGE_INTERVAL_MS = 4000;
 constexpr unsigned long MAX_SAMPLE_AGE_MS = 10000;
 constexpr unsigned long CURRENT_LIMIT_SAMPLE_MS = 500;
 constexpr unsigned long CURRENT_LIMIT_STALE_MS = 2000;
+constexpr unsigned long CURRENT_METER_STARTUP_GRACE_MS = 5000;
+constexpr unsigned long ENERGY_LOG_INTERVAL_MS = 60000;
 constexpr int MIN_CURRENT_LIMIT_MA = 20, MAX_CURRENT_LIMIT_MA = 100000;
 constexpr float START_CURRENT_A = 0.020f; // PZEM-004T 100 A variant
 constexpr float START_POWER_W = 0.4f;
+
+struct MeterCalibration {
+  float gain;
+  float offset;
+};
+
+// Display/telemetry calibration from tables 4.4–4.10 (Power Meter vs PZEM LCD).
+// The voltage offset is the median reference-minus-raw difference. Gains are
+// the mean reference/raw ratios, so each test condition has the same weight.
+constexpr MeterCalibration VOLTAGE_CALIBRATION{1.0f, 0.3f};
+constexpr MeterCalibration CURRENT_CALIBRATION{0.9951348f, 0.0f};
+constexpr MeterCalibration LOW_PF_POWER_CALIBRATION{0.9417411f, 0.0f};
+constexpr MeterCalibration NEAR_UNITY_POWER_CALIBRATION{0.9962741f, 0.0f};
+constexpr MeterCalibration LOW_PF_CALIBRATION{0.9396138f, 0.0f};
+// The measured raw PF groups were 0.40–0.41 and 1.00. Apply the power gains
+// near those groups only. PF is reported to 0.01 by the meter.
+constexpr float LOW_PF_CALIBRATION_MIN = 0.39f;
+constexpr float LOW_PF_CALIBRATION_MAX = 0.42f;
+constexpr float NEAR_UNITY_PF = 0.995f;
 
 enum class LoadPhase { Unspecified, Inductive, Capacitive };
 // Specify a direction only for a known load with approximately sinusoidal waveforms.
@@ -95,15 +117,28 @@ std::atomic<bool> readingValid{false};
 std::atomic<bool> relayMeterValid{false};
 const char* meterReadError = "No live data";
 float voltage, current, power, energy, powerFactor, apparentPower;
+float frequencyHz = NAN;
 float reactiveMagnitude = NAN, phaseAngle = NAN;
 bool powerFactorAvailable = false;
 std::atomic<unsigned long> lastValidSample{0};
 unsigned long lastSample = 0, lastPageChange = 0, lastWifiAttempt = 0;
+unsigned long lastEnergyLog = 0;
+uint32_t energyLogBootId = 0;
+uint32_t previousMeterEnergyWh = 0, sessionEnergyWh = 0;
+bool meterEnergyBaselineSet = false;
+bool energyLogMounted = false, energyLogWritable = false;
+std::atomic<bool> energyDumpActive{false};
+File energyDumpFile;
+const char* ENERGY_LOG_PATH = "/energy.csv";
+const char* ENERGY_CSV_HEADER = "boot_id,uptime_ms,status,voltage_v,current_a,power_w,energy_kwh,power_factor,relay_requested";
 uint8_t page = 0;
 
 bool relayTaskStarted = false;
 bool serialBenchReady = false;
 std::atomic<bool> relayRequestedOn{false};
+// A one-time startup request, consumed even if the meter is unavailable.
+std::atomic<bool> startupRelayPending{false};
+std::atomic<bool> cloudCommandSeen{false};
 enum class RelayCommand { None, TurnOn, TurnOff };
 std::atomic<RelayCommand> pendingWebCommand{RelayCommand::None};
 unsigned long relayOnSince = 0;
@@ -113,7 +148,7 @@ struct CurrentLimitSetting {
   uint32_t milliamps;
 };
 
-enum class CurrentLimitStatus { Ready, Overcurrent, MeterUnavailable, StorageError };
+enum class CurrentLimitStatus { Disarmed, Ready, Overcurrent, MeterUnavailable, StorageError };
 
 CurrentLimitStatus currentLimitReading();
 const char* currentLimitStatusCode(CurrentLimitStatus status);
@@ -124,7 +159,8 @@ QueueHandle_t currentLimitRequests = nullptr;
 std::atomic<uint32_t> currentLimitMa{0}, appliedLimitRevision{0};
 std::atomic<int> measuredCurrentMa{-1};
 std::atomic<unsigned long> lastCurrentSampleAt{0};
-std::atomic<CurrentLimitStatus> currentLimitStatus{CurrentLimitStatus::Ready};
+std::atomic<CurrentLimitStatus> currentLimitStatus{CurrentLimitStatus::Disarmed};
+std::atomic<bool> overcurrentLatched{false};
 
 esp_mqtt_client_handle_t cloudMqtt = nullptr;
 std::atomic<bool> cloudConnected{false};
@@ -210,10 +246,11 @@ let latest = null;
 let sending = false;
 const labels = [
   ['แรงดัน', 'voltage', 'V', 1], ['กระแส', 'current', 'A', 3],
+  ['ความถี่ไฟฟ้า', 'frequencyHz', 'Hz', 1],
   ['กำลังจริง (P)', 'power', 'W', 1], ['กำลังปรากฏ (S)', 'apparentPower', 'VA', 1],
   ['ขนาดกำลังรีแอกทีฟ (|Q|) โดยประมาณ', 'reactiveMagnitude', 'var', 1],
   ['ตัวประกอบกำลัง (PF)', 'powerFactor', '', 2],
-  ['ขนาดมุมเทียบเท่าจาก PF', 'phaseAngle', '°', 1], ['พลังงานสะสม', 'energy', 'kWh', 3]
+  ['ขนาดมุมเทียบเท่าจาก PF', 'phaseAngle', '°', 1]
 ];
 const phaseLabels = {
   unavailable: 'ข้อมูลไม่พอสำหรับประมาณทิศเฟส',
@@ -330,10 +367,11 @@ const char* relayStatus() {
 }
 
 void requestRelay(bool on) {
+  const bool wasOn = relayRequestedOn.load();
   const uint8_t level = (on == RELAY_ACTIVE_LOW) ? LOW : HIGH;
   gpio_set_level(static_cast<gpio_num_t>(RELAY_PIN), level);
   relayRequestedOn = on;
-  if (on) relayOnSince = millis();
+  if (on && !wasOn) relayOnSince = millis();
 }
 
 bool relayOutputOn() {
@@ -352,6 +390,7 @@ CurrentLimitStatus currentLimitReading() {
 
 const char* currentLimitStatusCode(CurrentLimitStatus status) {
   switch (status) {
+    case CurrentLimitStatus::Disarmed: return "DISARMED";
     case CurrentLimitStatus::Overcurrent: return "OVERCURRENT";
     case CurrentLimitStatus::MeterUnavailable: return "METER_UNAVAILABLE";
     case CurrentLimitStatus::StorageError: return "STORAGE_ERROR";
@@ -362,9 +401,15 @@ const char* currentLimitStatusCode(CurrentLimitStatus status) {
 void serviceCurrentLimit() {
   auto status = currentLimitStatus.load();
   if (currentLimitMa && relayRequestedOn && status != CurrentLimitStatus::StorageError) {
-    status = currentLimitReading();
+    const auto sampleAt = lastCurrentSampleAt.load();
+    const bool sampledAfterOn = measuredCurrentMa.load() >= 0 &&
+      static_cast<int32_t>(sampleAt - relayOnSince) >= 0;
+    status = sampledAfterOn ? currentLimitReading() : CurrentLimitStatus::MeterUnavailable;
+    if (status == CurrentLimitStatus::MeterUnavailable &&
+        millis() - relayOnSince < CURRENT_METER_STARTUP_GRACE_MS) status = CurrentLimitStatus::Ready;
     if (status != CurrentLimitStatus::Ready) {
       requestRelay(false);
+      if (status == CurrentLimitStatus::Overcurrent) overcurrentLatched = true;
       currentLimitStatus = status;
     }
   }
@@ -375,13 +420,18 @@ void serviceCurrentLimit() {
   // De-energize before a potentially slow flash write when the new setting requires it.
   currentLimitMa = setting.milliamps;
   const auto reading = currentLimitReading();
-  if (relayRequestedOn && reading != CurrentLimitStatus::Ready) requestRelay(false);
+  if (relayRequestedOn && reading != CurrentLimitStatus::Ready) {
+    requestRelay(false);
+    if (reading == CurrentLimitStatus::Overcurrent) overcurrentLatched = true;
+    currentLimitStatus = reading;
+  }
   if (!relayPreferencesReady || relayPreferences.putULong64("config", packed) != sizeof(packed)) {
     requestRelay(false);
     currentLimitStatus = CurrentLimitStatus::StorageError;
     return;
   }
-  if (status == CurrentLimitStatus::Ready || status == CurrentLimitStatus::StorageError) currentLimitStatus = reading;
+  if (overcurrentLatched) currentLimitStatus = CurrentLimitStatus::Overcurrent;
+  else if (status == CurrentLimitStatus::Ready || status == CurrentLimitStatus::Disarmed || status == CurrentLimitStatus::StorageError) currentLimitStatus = reading;
   appliedLimitRevision = setting.revision;
 }
 
@@ -473,6 +523,8 @@ void serviceCloudRelay() {
   if (xQueueReceive(cloudRequests, &command, 0) != pdTRUE ||
       !connected || command.session != cloudSession.load() ||
       strcmp(command.id, lastId) == 0) return;
+  cloudCommandSeen = true;
+  startupRelayPending = false;
 
   CloudRelayResult result{};
   memcpy(result.id, command.id, sizeof(result.id));
@@ -486,18 +538,15 @@ void serviceCloudRelay() {
   } else {
     lastIssuedMs = command.issuedMs;
     memcpy(lastId, command.id, sizeof(lastId));
-    const auto reading = currentLimitMa ? currentLimitReading() : CurrentLimitStatus::Ready;
-    if (command.turnOn && command.currentLimitRevision != appliedLimitRevision) {
+    if (command.turnOn && currentLimitMa && command.currentLimitRevision != appliedLimitRevision) {
       result.error = "CURRENT_LIMIT_PENDING";
     } else if (command.turnOn && currentLimitStatus == CurrentLimitStatus::StorageError) {
       result.error = "STORAGE_ERROR";
-    } else if (command.turnOn && reading != CurrentLimitStatus::Ready) {
-      requestRelay(false);
-      currentLimitStatus = reading;
-      result.error = "CURRENT_LIMIT_NOT_READY";
     } else {
+      // A new explicit ON command retries after a trip. Protection remains armed.
+      if (command.turnOn) overcurrentLatched = false;
       requestRelay(command.turnOn);
-      if (command.turnOn) currentLimitStatus = CurrentLimitStatus::Ready;
+      if (command.turnOn) currentLimitStatus = currentLimitMa ? CurrentLimitStatus::Ready : CurrentLimitStatus::Disarmed;
       if (relayOutputOn() != command.turnOn) {
         requestRelay(false);
         result.error = "GPIO_READBACK_MISMATCH";
@@ -517,35 +566,54 @@ void runRelayTask(void*) {
     if (CLOUD_RELAY_ENABLED) {
       serviceCurrentLimit();
       serviceCloudRelay();
+      if (startupRelayPending.exchange(false) && !cloudCommandSeen.load()) {
+        if (relayPreferencesReady && (currentLimitStatus == CurrentLimitStatus::Ready || currentLimitStatus == CurrentLimitStatus::Disarmed) &&
+            !overcurrentLatched) {
+          requestRelay(true);
+          if (!relayOutputOn()) {
+            requestRelay(false);
+            Serial.println("Startup relay ON failed GPIO readback; requested OFF.");
+          } else {
+            Serial.println("Startup relay ON requested.");
+          }
+        } else {
+          Serial.println("Startup relay remains OFF: meter or protection not ready.");
+        }
+      }
     }
     vTaskDelay(pdMS_TO_TICKS(10));
   }
 }
 
-void calculatePower(bool validPf) {
+float applyMeterCalibration(float raw, const MeterCalibration& calibration, float maxValue) {
+  if (!isfinite(raw) || raw == 0.0f) return raw;
+  const float corrected = calibration.gain * raw + calibration.offset;
+  return isfinite(corrected) && corrected >= 0.0f && corrected <= maxValue ? corrected : raw;
+}
+
+void calculatePower(bool validPf, bool enoughLoad) {
   apparentPower = voltage * current;
-  const bool enoughLoad = current >= START_CURRENT_A && power >= START_POWER_W;
   powerFactorAvailable = validPf && enoughLoad;
   reactiveMagnitude = NAN;
   phaseAngle = NAN;
-  if (!enoughLoad || apparentPower <= 0.0f) return;
+  if (!powerFactorAvailable || apparentPower <= 0.0f) return;
 
-  // Treat small rounding disagreements as unity. Larger discrepancies leave
-  // the estimate unavailable while preserving the separate meter readings.
-  const float roundingTolerance = fmaxf(0.2f, apparentPower * 0.01f);
-  if (power > apparentPower + roundingTolerance) return;
-  const float activeRatio = fminf(power / apparentPower, 1.0f);
-  reactiveMagnitude = apparentPower * sqrtf((1.0f - activeRatio) * (1.0f + activeRatio));
-  if (powerFactorAvailable) phaseAngle = acosf(powerFactor) * (180.0f / PI);
+  // Use the same resolution as the telemetry fields consumed by RUAN AI.
+  powerFactor = roundf(powerFactor * 10000.0f) / 10000.0f;
+  const float theta = acosf(powerFactor);
+  phaseAngle = theta * (180.0f / PI);
+  const float reportedVoltage = roundf(voltage * 10.0f) / 10.0f;
+  const float reportedCurrent = roundf(current * 1000.0f) / 1000.0f;
+  reactiveMagnitude = reportedVoltage * reportedCurrent * sinf(theta);
 }
 
 PhaseStatus phaseStatus() {
   if (!isfinite(phaseAngle)) return {"unavailable", "No phase data"};
-  if (powerFactor >= 0.995f) return {"near_unity", "PF near unity"};
+  if (powerFactor >= NEAR_UNITY_PF) return {"near_unity", "PF near unity"};
   switch (ASSUMED_LOAD_PHASE) {
-    case LoadPhase::Inductive: return {"lagging_assumed", "Lagging assumed"};
-    case LoadPhase::Capacitive: return {"leading_assumed", "Leading assumed"};
-    default: return {"undetermined", "No lead/lag data"};
+    case LoadPhase::Inductive: return {"lagging_assumed", "Lag (assumed)"};
+    case LoadPhase::Capacitive: return {"leading_assumed", "Lead (assumed)"};
+    default: return {"undetermined", "Lead/Lag unknown"};
   }
 }
 
@@ -613,16 +681,17 @@ void configureWebServer() {
       : "null";
     char json[520];
     if (hasFreshReading()) {
-      char pf[16], q[16], angle[16];
+      char pf[16], q[16], angle[16], frequency[16];
       formatJsonNumber(pf, sizeof(pf), powerFactorAvailable ? powerFactor : NAN, 2);
       formatJsonNumber(q, sizeof(q), reactiveMagnitude, 1);
       formatJsonNumber(angle, sizeof(angle), phaseAngle, 1);
+      formatJsonNumber(frequency, sizeof(frequency), frequencyHz, 1);
       snprintf(json, sizeof(json),
                "{\"valid\":true,\"ageMs\":%lu,\"voltage\":%.1f,\"current\":%.3f,"
-               "\"power\":%.1f,\"energy\":%.3f,\"powerFactor\":%s,\"apparentPower\":%.1f,"
+               "\"power\":%.1f,\"energy\":%.3f,\"powerFactor\":%s,\"frequencyHz\":%s,\"apparentPower\":%.1f,"
                "\"reactiveMagnitude\":%s,\"phaseAngle\":%s,\"phaseRelation\":\"%s\","
                "\"relay\":\"%s\",\"relayGpioLevel\":%s,\"webControl\":%s,\"relayLimitSeconds\":%lu}",
-               now - lastValidSample.load(), voltage, current, power, energy, pf, apparentPower,
+               now - lastValidSample.load(), voltage, current, power, energy, pf, frequency, apparentPower,
                q, angle, phaseStatus().code, relayStatus(), gpioLevel, webControl, RELAY_LIMIT_MS / 1000);
     } else {
       snprintf(json, sizeof(json), "{\"valid\":false,\"relay\":\"%s\",\"relayGpioLevel\":%s,"
@@ -661,7 +730,8 @@ void showReading() {
   char top[32], bottom[32];
   switch (page) {
     case 0:
-      snprintf(top, sizeof(top), "V:%.1f V", voltage);
+      if (isfinite(frequencyHz)) snprintf(top, sizeof(top), "%.1fV %.1fHz", voltage, frequencyHz);
+      else snprintf(top, sizeof(top), "%.1fV --Hz", voltage);
       snprintf(bottom, sizeof(bottom), "I:%.3f A", current);
       break;
     case 1:
@@ -674,16 +744,16 @@ void showReading() {
       } else {
         snprintf(top, sizeof(top), "|Q|~ -- var");
       }
-      snprintf(bottom, sizeof(bottom), "%s", phaseStatus().lcdLabel);
+      if (isfinite(phaseAngle)) snprintf(bottom, sizeof(bottom), "Angle~%.1f deg", phaseAngle);
+      else snprintf(bottom, sizeof(bottom), "Angle~ --");
       break;
     case 3:
       if (powerFactorAvailable) snprintf(top, sizeof(top), "PF:%.2f", powerFactor);
       else snprintf(top, sizeof(top), "PF: --");
-      if (isfinite(phaseAngle)) snprintf(bottom, sizeof(bottom), "Angle~%.1f deg", phaseAngle);
-      else snprintf(bottom, sizeof(bottom), "Angle~ --");
+      snprintf(bottom, sizeof(bottom), "%s", phaseStatus().lcdLabel);
       break;
     default:
-      snprintf(top, sizeof(top), "E:%.3f kWh", energy);
+      snprintf(top, sizeof(top), "Relay status");
       snprintf(bottom, sizeof(bottom), "%s", !ENABLE_LOCAL_RELAY_TEST && !WEB_RELAY_ENABLED && !CLOUD_RELAY_ENABLED ? "Relay disabled" :
                (!relayTaskStarted ? "Relay test error" : (relayRequestedOn ? "Relay ON cmd" : "Relay OFF cmd")));
       break;
@@ -693,49 +763,174 @@ void showReading() {
 }
 
 void sampleMeter() {
-  voltage = pzem.voltage(); // This accessor triggers a read of all meter registers.
-  current = isfinite(voltage) && voltage > 0.0f ? pzem.current() : NAN;
-  if (isfinite(current) && current >= 0.0f && current <= 100.0f) {
+  const float rawVoltage = pzem.voltage(); // This accessor triggers a read of all meter registers.
+  const float rawCurrent = isfinite(rawVoltage) && rawVoltage > 0.0f ? pzem.current() : NAN;
+  // Keep the overcurrent trip tied to the raw PZEM reading.
+  if (isfinite(rawCurrent) && rawCurrent >= 0.0f && rawCurrent <= 100.0f) {
     lastCurrentSampleAt = millis();
-    measuredCurrentMa = lroundf(current * 1000.0f);
+    measuredCurrentMa = lroundf(rawCurrent * 1000.0f);
   } else {
     measuredCurrentMa = -1;
   }
   const char* issue = nullptr;
-  if (!isfinite(voltage)) {
+  float rawPower = NAN, rawPf = NAN;
+  if (!isfinite(rawVoltage)) {
     issue = "No valid frame";
   } else {
-    power = pzem.power();
+    rawPower = pzem.power();
     energy = pzem.energy();
-    powerFactor = pzem.pf();
-    if (voltage <= 0.0f) {
+    rawPf = pzem.pf();
+    if (rawVoltage <= 0.0f) {
       issue = "Invalid voltage";
-    } else if (!isfinite(current) || current < 0.0f || !isfinite(power) || power < 0.0f ||
+    } else if (!isfinite(rawCurrent) || rawCurrent < 0.0f || !isfinite(rawPower) || rawPower < 0.0f ||
                !isfinite(energy) || energy < 0.0f) {
       issue = "Invalid I/P/E";
     }
   }
   if (!issue) {
-    const bool validPf = isfinite(powerFactor) && powerFactor >= 0.0f && powerFactor <= 1.0f;
+    const float rawFrequencyHz = pzem.frequency();
+    // The cloud telemetry contract accepts frequency from 40 to 70 Hz.
+    frequencyHz = rawFrequencyHz >= 40.0f && rawFrequencyHz <= 70.0f ? rawFrequencyHz : NAN;
+    const bool validPf = isfinite(rawPf) && rawPf >= 0.0f && rawPf <= 1.0f;
     if (!validPf) relayMeterValid = false;
-    calculatePower(validPf);
+    const bool enoughLoad = rawCurrent >= START_CURRENT_A && rawPower >= START_POWER_W;
+    // Stay within the telemetry ranges and leave readings below the meter's
+    // measurement threshold as reported by the PZEM.
+    voltage = applyMeterCalibration(rawVoltage, VOLTAGE_CALIBRATION, 300.0f);
+    current = rawCurrent >= START_CURRENT_A
+      ? applyMeterCalibration(rawCurrent, CURRENT_CALIBRATION, 100.0f) : rawCurrent;
+    power = rawPower;
+    powerFactor = rawPf;
+    if (validPf && enoughLoad) {
+      if (rawPf >= LOW_PF_CALIBRATION_MIN && rawPf <= LOW_PF_CALIBRATION_MAX) {
+        power = applyMeterCalibration(rawPower, LOW_PF_POWER_CALIBRATION, 25000.0f);
+        powerFactor = applyMeterCalibration(rawPf, LOW_PF_CALIBRATION, 1.0f);
+      } else if (rawPf >= NEAR_UNITY_PF) {
+        power = applyMeterCalibration(rawPower, NEAR_UNITY_POWER_CALIBRATION, 25000.0f);
+      }
+    }
+    calculatePower(validPf, enoughLoad);
+    const uint32_t meterEnergyWh = lroundf(energy * 1000.0f);
+    if (meterEnergyBaselineSet && meterEnergyWh >= previousMeterEnergyWh) {
+      sessionEnergyWh += meterEnergyWh - previousMeterEnergyWh;
+    }
+    previousMeterEnergyWh = meterEnergyWh;
+    meterEnergyBaselineSet = true;
     meterReadError = "No live data";
     lastValidSample = millis();
     readingValid = true;
     if (validPf) relayMeterValid = true;
-    char pf[16], q[16], angle[16];
+    char pf[16], q[16], angle[16], frequency[16];
     formatJsonNumber(pf, sizeof(pf), powerFactorAvailable ? powerFactor : NAN, 2);
     formatJsonNumber(q, sizeof(q), reactiveMagnitude, 1);
     formatJsonNumber(angle, sizeof(angle), phaseAngle, 1);
-    Serial.printf("V=%.1f V | I=%.3f A | P=%.1f W | S=%.1f VA | |Q|~%s var | PF=%s | angle~%s deg | %s | E=%.3f kWh | relay=%s\n",
-                  voltage, current, power, apparentPower, q, pf, angle, phaseStatus().code, energy, relayStatus());
+    formatJsonNumber(frequency, sizeof(frequency), frequencyHz, 1);
+    if (!energyDumpActive) {
+      Serial.printf("V=%.1f V | I=%.3f A | P=%.1f W | S=%.1f VA | |Q|~%s var | PF=%s | angle~%s deg | %s | E=%.3f kWh | relay=%s | f=%s Hz\n",
+                    voltage, current, power, apparentPower, q, pf, angle, phaseStatus().code, energy, relayStatus(), frequency);
+      char rawPfText[16];
+      formatJsonNumber(rawPfText, sizeof(rawPfText), validPf && enoughLoad ? rawPf : NAN, 2);
+      Serial.printf("PZEM raw | V=%.1f V | I=%.3f A | P=%.1f W | PF=%s\n",
+                    rawVoltage, rawCurrent, rawPower, rawPfText);
+    }
   } else {
+    frequencyHz = NAN;
     relayMeterValid = false;
     readingValid = false;
     meterReadError = issue;
-    Serial.printf("PZEM read error: %s\n", meterReadError);
+    if (!energyDumpActive) Serial.printf("PZEM read error: %s\n", meterReadError);
   }
   showReading();
+}
+
+void logEnergySample() {
+  if (!energyLogWritable || energyDumpActive) return;
+  File previous = LittleFS.open(ENERGY_LOG_PATH, FILE_READ);
+  if (previous && previous.size() > 0) {
+    previous.seek(previous.size() - 1);
+    const int lastByte = previous.read();
+    previous.close();
+    if (lastByte != '\n') {
+      energyLogWritable = false;
+      Serial.println("ENERGY LOG ERROR: incomplete previous record; data retained");
+      return;
+    }
+  } else if (previous) {
+    previous.close();
+  }
+  File file = LittleFS.open(ENERGY_LOG_PATH, FILE_APPEND);
+  if (!file) {
+    energyLogWritable = false;
+    Serial.println("ENERGY LOG ERROR: cannot open file");
+    return;
+  }
+  if (file.size() == 0 && file.println(ENERGY_CSV_HEADER) == 0) {
+    file.close();
+    energyLogWritable = false;
+    Serial.println("ENERGY LOG ERROR: cannot write header");
+    return;
+  }
+  char row[160], pf[16] = "";
+  if (powerFactorAvailable) snprintf(pf, sizeof(pf), "%.2f", powerFactor);
+  const char* relay = relayRequestedOn ? "ON" : "OFF";
+  if (hasFreshReading()) {
+    snprintf(row, sizeof(row), "%08lx,%lu,OK,%.1f,%.3f,%.1f,%.3f,%s,%s",
+             static_cast<unsigned long>(energyLogBootId), millis(), voltage, current, power, energy, pf, relay);
+  } else {
+    snprintf(row, sizeof(row), "%08lx,%lu,METER_ERROR,,,,,,%s",
+             static_cast<unsigned long>(energyLogBootId), millis(), relay);
+  }
+  const size_t written = file.println(row);
+  file.flush();
+  file.close();
+  if (written < strlen(row) + 1) {
+    energyLogWritable = false;
+    Serial.println("ENERGY LOG ERROR: incomplete write or storage full");
+  }
+}
+
+void serviceEnergySerial() {
+  if (energyDumpActive) {
+    int budget = min(64, Serial.availableForWrite());
+    while (budget-- > 0 && energyDumpFile.available()) Serial.write(energyDumpFile.read());
+    if (!energyDumpFile.available()) {
+      energyDumpFile.close();
+      Serial.println("---CSV-END---");
+      energyDumpActive = false;
+    }
+    return;
+  }
+  static char input[32];
+  static size_t length = 0;
+  static bool overflow = false;
+  while (Serial.available()) {
+    const char ch = static_cast<char>(Serial.read());
+    if (ch == '\r' || ch == '\n') {
+      input[length] = '\0';
+      if (!overflow && strcmp(input, "DUMP") == 0) {
+        if (energyLogMounted) energyDumpFile = LittleFS.open(ENERGY_LOG_PATH, FILE_READ);
+        if (energyDumpFile) {
+          energyDumpActive = true;
+          Serial.println("---CSV-BEGIN---");
+        } else Serial.println("ENERGY LOG ERROR: file unavailable");
+      } else if (!overflow && strcmp(input, "STATUS") == 0) {
+        Serial.printf("ENERGY LOG storage=%s boot=%08lx uptime_ms=%lu\n",
+                      energyLogWritable ? "OK" : "ERROR", static_cast<unsigned long>(energyLogBootId), millis());
+      } else if (!overflow && strcmp(input, "FORMAT ERASE") == 0) {
+        LittleFS.end();
+        energyLogMounted = LittleFS.format() && LittleFS.begin(false);
+        energyLogWritable = energyLogMounted;
+        Serial.println(energyLogWritable ? "ENERGY LOG formatted" : "ENERGY LOG ERROR: format failed");
+        if (energyLogWritable) { logEnergySample(); lastEnergyLog = millis(); }
+      } else if (length || overflow) {
+        Serial.println("ENERGY LOG commands: STATUS, DUMP, FORMAT ERASE");
+      }
+      length = 0;
+      overflow = false;
+      if (energyDumpActive) return;
+    } else if (length < sizeof(input) - 1) input[length++] = ch;
+    else overflow = true;
+  }
 }
 
 bool cloudTimestamp(char (&timestamp)[25], unsigned long long& sequence) {
@@ -842,26 +1037,26 @@ void cloudMqttEvent(void*, esp_event_base_t, int32_t eventId, void* eventData) {
     cloudConnected = true;
     if (CLOUD_RELAY_ENABLED && relayTaskStarted) {
       cloudSubscription = esp_mqtt_client_subscribe(event->client, commandTopic, 1);
-      if (cloudSubscription <= 0) Serial.println("RUAN relay command subscription could not start.");
+      if (cloudSubscription <= 0 && !energyDumpActive) Serial.println("RUAN relay command subscription could not start.");
     }
-    Serial.println("RUAN MQTT connected.");
+    if (!energyDumpActive) Serial.println("RUAN MQTT connected.");
   } else if (CLOUD_RELAY_ENABLED && eventId == MQTT_EVENT_SUBSCRIBED) {
     if (cloudSubscription <= 0 || event->msg_id != cloudSubscription) return;
     if (event->data && event->data_len == 1 && static_cast<uint8_t>(event->data[0]) == 1) {
       cloudSubscribedAt = cloudEpochMs();
       cloudRelayReady = cloudSubscribedAt > 0;
-      if (cloudRelayReady) Serial.println("RUAN relay command subscription ready.");
+      if (cloudRelayReady && !energyDumpActive) Serial.println("RUAN relay command subscription ready.");
     } else {
-      Serial.println("RUAN relay command subscription denied or QoS 1 unavailable.");
+      if (!energyDumpActive) Serial.println("RUAN relay command subscription denied or QoS 1 unavailable.");
     }
   } else if (CLOUD_RELAY_ENABLED && eventId == MQTT_EVENT_DATA) {
     receiveCloudRelayCommand(event);
   } else if (eventId == MQTT_EVENT_DISCONNECTED) {
     cloudRelayReady = false;
     cloudConnected = false;
-    Serial.println("RUAN MQTT disconnected.");
+    if (!energyDumpActive) Serial.println("RUAN MQTT disconnected.");
   } else if (eventId == MQTT_EVENT_ERROR) {
-    Serial.println("RUAN MQTT connection error; check broker, CA and credentials.");
+    if (!energyDumpActive) Serial.println("RUAN MQTT connection error; check broker, CA and credentials.");
   }
 }
 
@@ -903,6 +1098,11 @@ bool publishCloudRelay(const char* timestamp, unsigned long long sequence) {
   static unsigned long publishedAt = 0;
   static uint32_t publishedRevision = 0;
   static auto publishedLimitStatus = CurrentLimitStatus::Ready;
+  static uint64_t bootTimestampMs = 0;
+  if (!bootTimestampMs) {
+    const uint64_t nowMs = cloudEpochMs();
+    if (nowMs > millis()) bootTimestampMs = nowMs - millis();
+  }
   const uint32_t session = cloudSession.load();
   if (!cloudRelayReady) {
     publishedState = -1;
@@ -919,9 +1119,9 @@ bool publishCloudRelay(const char* timestamp, unsigned long long sequence) {
     snprintf(json, sizeof(json),
              "{\"schemaVersion\":1,\"messageId\":\"state-%llu\",\"deviceId\":\"%s\","
              "\"deviceTimestamp\":\"%s\",\"sequence\":%llu,\"relayState\":%s,"
-             "\"appliedLimitRevision\":%lu,\"currentLimitStatus\":\"%s\"}",
+             "\"appliedLimitRevision\":%lu,\"currentLimitStatus\":\"%s\",\"bootTimestampMs\":%llu}",
              sequence, RUAN_DEVICE_ID, timestamp, sequence, output ? "true" : "false",
-             static_cast<unsigned long>(revision), currentLimitStatusCode(limitStatus));
+             static_cast<unsigned long>(revision), currentLimitStatusCode(limitStatus), static_cast<unsigned long long>(bootTimestampMs));
     if (esp_mqtt_client_enqueue(cloudMqtt, stateTopic, json, 0, 1, 0, false) >= 0) {
       publishedState = output;
       publishedSession = session;
@@ -962,7 +1162,7 @@ void serviceCloudMqtt(bool wifiConnected) {
     if (!attemptedStart || now - lastStart >= 10000) {
       attemptedStart = true;
       lastStart = now;
-      if (!startCloudMqtt(timestamp)) Serial.println("Could not start RUAN MQTT client.");
+      if (!startCloudMqtt(timestamp) && !energyDumpActive) Serial.println("Could not start RUAN MQTT client.");
     }
     return;
   }
@@ -974,7 +1174,7 @@ void serviceCloudMqtt(bool wifiConnected) {
   if (relayReady != announcedRelay) wasConnected = false;
   if (wasConnected && now - lastSent < 5000) return;
   lastSent = now;
-  char json[416];
+  char json[512];
   if (!wasConnected || now - lastAvailability >= 30000) {
     snprintf(json, sizeof(json),
              "{\"schemaVersion\":1,\"messageId\":\"online-%llu\",\"deviceId\":\"%s\","
@@ -989,17 +1189,21 @@ void serviceCloudMqtt(bool wifiConnected) {
     }
   }
   if (!hasFreshReading()) return;
-  char pf[16], pfField[40] = "";
+  char pfField[80] = "", frequencyField[32] = "";
   if (powerFactorAvailable) {
-    formatJsonNumber(pf, sizeof(pf), powerFactor, 2);
-    snprintf(pfField, sizeof(pfField), ",\"powerFactor\":%s", pf);
+    snprintf(pfField, sizeof(pfField), ",\"powerFactor\":%.4f,\"phaseRelation\":\"%s\"", powerFactor, phaseStatus().code);
+  }
+  if (isfinite(frequencyHz)) {
+    snprintf(frequencyField, sizeof(frequencyField), ",\"frequencyHz\":%.1f", frequencyHz);
   }
   snprintf(json, sizeof(json),
            "{\"schemaVersion\":1,\"messageId\":\"sample-%llu\",\"deviceId\":\"%s\","
            "\"deviceTimestamp\":\"%s\",\"sequence\":%llu,\"voltageV\":%.1f,"
-           "\"currentA\":%.3f,\"powerW\":%.1f,\"energyKwh\":%.3f%s}",
-           sequence, RUAN_DEVICE_ID, timestamp, sequence, voltage, current, power, energy, pfField);
-  if (esp_mqtt_client_enqueue(cloudMqtt, telemetryTopic, json, 0, 1, 0, false) < 0)
+           "\"currentA\":%.3f,\"powerW\":%.1f,\"energyKwh\":%.3f,"
+           "\"bootId\":\"%08lx\",\"sessionEnergyKwh\":%.3f%s%s}",
+           sequence, RUAN_DEVICE_ID, timestamp, sequence, voltage, current, power, energy,
+           static_cast<unsigned long>(energyLogBootId), sessionEnergyWh / 1000.0, pfField, frequencyField);
+  if (esp_mqtt_client_enqueue(cloudMqtt, telemetryTopic, json, 0, 1, 0, false) < 0 && !energyDumpActive)
     Serial.println("RUAN MQTT telemetry queue full or unavailable.");
 }
 
@@ -1019,6 +1223,10 @@ void setup() {
     }
     return;
   }
+  energyLogBootId = esp_random();
+  energyLogMounted = LittleFS.begin(false);
+  energyLogWritable = energyLogMounted;
+  if (!energyLogMounted) Serial.println("ENERGY LOG ERROR: LittleFS unavailable; STATUS for details");
   Serial.printf("PZEM UART2: RX GPIO%d, TX GPIO%d, %d baud, address 0x%02X\n",
                 PZEM_RX_PIN, PZEM_TX_PIN, PZEM_BAUD_RATE, PZEM_DEFAULT_ADDR);
   if (ENABLE_LOCAL_RELAY_TEST) {
@@ -1030,9 +1238,13 @@ void setup() {
       const uint64_t packed = relayPreferences.getULong64("config", 0);
       const uint32_t milliamps = static_cast<uint32_t>(packed);
       const uint32_t revision = static_cast<uint32_t>(packed >> 32);
-      if (revision && revision <= INT32_MAX && milliamps >= MIN_CURRENT_LIMIT_MA && milliamps <= MAX_CURRENT_LIMIT_MA) {
-        currentLimitMa = milliamps;
+      if (revision && revision <= INT32_MAX && (milliamps == 0 || (milliamps >= MIN_CURRENT_LIMIT_MA && milliamps <= MAX_CURRENT_LIMIT_MA))) {
+        // Preserve only the revision to reject re-delivery of the previous setting.
+        // The old limit is deliberately inactive until the user saves a new one.
         appliedLimitRevision = revision;
+        if (milliamps != 0 && relayPreferences.putULong64("config", static_cast<uint64_t>(revision) << 32) != sizeof(packed)) {
+          currentLimitStatus = CurrentLimitStatus::StorageError;
+        }
       } else {
         currentLimitStatus = CurrentLimitStatus::StorageError;
       }
@@ -1055,6 +1267,9 @@ void setup() {
   } else {
     Serial.println("Relay test disabled; firmware does not drive the relay GPIO.");
   }
+  // Request ON once at boot; current protection monitors new samples after ON.
+  const bool startupRequestedEarly = CLOUD_RELAY_ENABLED && relayTaskStarted;
+  if (startupRequestedEarly && !cloudCommandSeen.load()) startupRelayPending = true;
   Wire.begin(I2C_SDA_PIN, I2C_SCL_PIN);
   Serial.println("\nScanning I2C bus...");
   for (uint8_t address = 1; address < 127; address++) {
@@ -1082,8 +1297,11 @@ void setup() {
     Serial.println("Wi-Fi not configured: create wifi_secrets.h from the example.");
   }
   sampleMeter();
+  if (!startupRequestedEarly && CLOUD_RELAY_ENABLED && relayTaskStarted && !cloudCommandSeen.load()) startupRelayPending = true;
   lastSample = millis();
   lastPageChange = lastSample;
+  lastEnergyLog = lastSample;
+  logEnergySample();
 }
 
 void loop() {
@@ -1096,11 +1314,11 @@ void loop() {
   server.handleClient();
   static bool wasConnected = false;
   const bool connected = WiFi.status() == WL_CONNECTED;
-  if (connected && !wasConnected) {
+  if (connected && !wasConnected && !energyDumpActive) {
     Serial.print("Wi-Fi connected. Open http://");
     Serial.println(WiFi.localIP());
   }
-  if (!connected && wasConnected) Serial.println("Wi-Fi disconnected.");
+  if (!connected && wasConnected && !energyDumpActive) Serial.println("Wi-Fi disconnected.");
   wasConnected = connected;
   if (!connected && WIFI_SSID[0] != '\0' && now - lastWifiAttempt >= 30000) {
     lastWifiAttempt = now;
@@ -1111,6 +1329,11 @@ void loop() {
     sampleMeter();
   }
   serviceCloudMqtt(connected);
+  serviceEnergySerial();
+  if (!energyDumpActive && now - lastEnergyLog >= ENERGY_LOG_INTERVAL_MS) {
+    lastEnergyLog = now;
+    logEnergySample();
+  }
   if (now - lastPageChange >= PAGE_INTERVAL_MS) {
     lastPageChange = now;
     page = (page + 1) % 6;

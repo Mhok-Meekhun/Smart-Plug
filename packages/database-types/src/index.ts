@@ -792,6 +792,7 @@ export type Database = {
       }
       telemetry_readings: {
         Row: {
+          boot_id: string | null
           current_a: number
           device_id: string
           device_timestamp: string
@@ -799,14 +800,17 @@ export type Database = {
           frequency_hz: number | null
           id: number
           message_id: string
+          phase_relation: string | null
           power_factor: number | null
           power_w: number
           sequence: number
           server_received_at: string
+          session_energy_kwh: number | null
           signal_strength_dbm: number | null
           voltage_v: number
         }
         Insert: {
+          boot_id: string | null
           current_a: number
           device_id: string
           device_timestamp: string
@@ -814,14 +818,17 @@ export type Database = {
           frequency_hz?: number | null
           id?: never
           message_id: string
+          phase_relation?: string | null
           power_factor?: number | null
           power_w: number
           sequence: number
           server_received_at?: string
+          session_energy_kwh?: number | null
           signal_strength_dbm?: number | null
           voltage_v: number
         }
         Update: {
+          boot_id?: string | null
           current_a?: number
           device_id?: string
           device_timestamp?: string
@@ -829,10 +836,12 @@ export type Database = {
           frequency_hz?: number | null
           id?: never
           message_id?: string
+          phase_relation?: string | null
           power_factor?: number | null
           power_w?: number
           sequence?: number
           server_received_at?: string
+          session_energy_kwh?: number | null
           signal_strength_dbm?: number | null
           voltage_v?: number
         }

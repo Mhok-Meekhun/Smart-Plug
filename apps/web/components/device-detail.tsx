@@ -36,7 +36,10 @@ type Device = {
   ratedCurrentA: number;
   currentLimitMa?: number | null;
   currentLimitRevision?: number;
+  frequencyHz?: number | null;
   powerFactor?: number | null;
+  phaseRelation?: string | null;
+  reactiveMagnitudeVar?: number | null;
   measurementReceivedAt?: string | null;
   lifecycleStatus: string;
   home: { name: string; timezone: string; currency: string };
@@ -49,7 +52,6 @@ type Device = {
     voltageV: number | null;
     currentA: number | null;
     powerW: number | null;
-    energyKwh: number | null;
     lastSeenAt: string | null;
     updatedAt: string;
   } | null;
@@ -79,6 +81,10 @@ export function DeviceDetail({ deviceId }: { deviceId: string }) {
   const [error, setError] = useState(false);
   const number = useMemo(
     () => new Intl.NumberFormat(locale, { maximumFractionDigits: 3 }),
+    [locale],
+  );
+  const frequencyNumber = useMemo(
+    () => new Intl.NumberFormat(locale, { minimumFractionDigits: 1, maximumFractionDigits: 1 }),
     [locale],
   );
   const dateTime = useMemo(
@@ -200,6 +206,10 @@ export function DeviceDetail({ deviceId }: { deviceId: string }) {
   const readings = telemetryOnly && !fresh ? null : device.state;
   const powerW = online ? readings?.powerW : null;
   const powerFactor = online && fresh ? device.powerFactor : null;
+  const phaseLabel = powerFactor == null ? undefined :
+    device.phaseRelation === "leading_assumed" ? t("leadingAssumed") :
+    device.phaseRelation === "lagging_assumed" ? t("laggingAssumed") :
+    powerFactor >= 0.995 ? t("nearUnity") : t("phaseUnknown");
   const chartData = (energy?.points ?? []).map((point) => ({
     label: new Intl.DateTimeFormat(locale, {
       day: "numeric",
@@ -235,15 +245,10 @@ export function DeviceDetail({ deviceId }: { deviceId: string }) {
       icon: Gauge,
       tone: "bg-[#fff5df] text-[#a96b0a]",
     },
-    {
-      label: t("meterEnergy"),
-      value: readings?.energyKwh,
-      unit: "kWh",
-      icon: CircleGauge,
-      tone: "bg-[#f0ebfb] text-[#69449e]",
-    },
     ...(telemetryOnly ? [
-      { label: t("powerFactor"), value: powerFactor, unit: "", icon: Activity, tone: "bg-[#eaf4fb] text-[#2678b9]" },
+      { label: t("frequency"), value: online && fresh ? device.frequencyHz : null, unit: "Hz", icon: Activity, tone: "bg-[#eaf4fb] text-[#2678b9]" },
+      { label: t("powerFactor"), value: powerFactor, note: phaseLabel, unit: "", icon: Activity, tone: "bg-[#eaf4fb] text-[#2678b9]" },
+      { label: t("reactiveMagnitude"), value: online && fresh ? device.reactiveMagnitudeVar : null, unit: "var", icon: CircleGauge, tone: "bg-[#f0ebfb] text-[#69449e]" },
       { label: t("equivalentAngle"), value: powerFactor == null ? null : Math.round(Math.acos(powerFactor) * 1800 / Math.PI) / 10, unit: "°", icon: Gauge, tone: "bg-[#fff5df] text-[#a96b0a]" },
     ] : []),
   ];
@@ -258,7 +263,7 @@ export function DeviceDetail({ deviceId }: { deviceId: string }) {
         {t("back")}
       </Link>
       {telemetryOnly && <Link href={`/devices/${deviceId}/energy-test`} className="ml-4 inline-flex items-center gap-2 text-sm font-bold text-[#285b70] underline underline-offset-4">
-        <Clock3 size={17} /> {locale === "th" ? "ทดสอบพลังงานสะสม" : "Energy monitoring test"}
+        <Clock3 size={17} /> {locale === "th" ? "ทดสอบพลังงาน" : "Energy monitoring test"}
       </Link>}
       <section className="reference-hero mt-5 p-6 text-white md:p-9">
         <div className="grid items-center gap-8 lg:grid-cols-[1fr_minmax(17rem,.8fr)] lg:gap-12">
@@ -358,7 +363,7 @@ export function DeviceDetail({ deviceId }: { deviceId: string }) {
       </div>}
 
       <section className="stagger-in mt-6 grid grid-cols-2 gap-3 lg:grid-cols-4">
-        {metrics.map(({ label, value, unit, icon: Icon, tone }) => (
+        {metrics.map(({ label, value, unit, icon: Icon, tone, note }) => (
           <article
             key={label}
             className="panel p-4 md:flex md:items-center md:gap-4 md:p-5"
@@ -371,11 +376,12 @@ export function DeviceDetail({ deviceId }: { deviceId: string }) {
             <div className="mt-3 md:mt-0">
               <p className="text-xs font-bold text-[#748078]">{label}</p>
               <p className="metric-number mt-1 text-xl font-black">
-                {value == null ? "—" : number.format(value)}{" "}
+                {value == null ? "—" : (unit === "Hz" || unit === "var" ? frequencyNumber : number).format(value)}{" "}
                 <span className="text-xs font-semibold text-[#6e796f]">
                   {unit}
                 </span>
               </p>
+              {note && <p className="mt-1 text-xs font-semibold text-[#748078]">{note}</p>}
             </div>
           </article>
         ))}

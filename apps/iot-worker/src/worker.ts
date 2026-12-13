@@ -136,8 +136,9 @@ export class IotWorker {
     const result = await this.pool.query<{ home_id: string }>(`
       with inserted as (
         insert into public.telemetry_readings
-          (message_id, device_id, sequence, device_timestamp, voltage_v, current_a, power_w, energy_kwh, frequency_hz, power_factor, signal_strength_dbm)
-        values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+          (message_id, device_id, sequence, device_timestamp, voltage_v, current_a, power_w, energy_kwh,
+           frequency_hz, power_factor, signal_strength_dbm, boot_id, session_energy_kwh, phase_relation)
+        values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
         on conflict (device_id, message_id) do nothing
         returning device_id
       ), updated as (
@@ -153,7 +154,10 @@ export class IotWorker {
         returning device_id
       )
       select d.home_id from updated join public.devices d on d.id=updated.device_id
-    `, [message.messageId, message.deviceId, message.sequence, message.deviceTimestamp, message.voltageV, message.currentA, message.powerW, message.energyKwh, message.frequencyHz ?? null, message.powerFactor ?? null, message.rssiDbm ?? null]);
+    `, [message.messageId, message.deviceId, message.sequence, message.deviceTimestamp,
+      message.voltageV, message.currentA, message.powerW, message.energyKwh,
+      message.frequencyHz ?? null, message.powerFactor ?? null, message.rssiDbm ?? null,
+      message.bootId ?? null, message.sessionEnergyKwh ?? null, message.phaseRelation ?? null]);
     const homeId = result.rows[0]?.home_id;
     if (homeId) await this.realtime.publish(homeId, "telemetry.updated", { ...message });
   }

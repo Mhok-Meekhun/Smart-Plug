@@ -70,7 +70,10 @@ export class DevicesService {
         telemetry: {
           orderBy: [{ deviceTimestamp: "desc" }, { serverReceivedAt: "desc" }],
           take: 1,
-          select: { powerFactor: true, serverReceivedAt: true },
+          select: {
+            voltageV: true, currentA: true, frequencyHz: true, powerFactor: true, phaseRelation: true,
+            bootId: true, sessionEnergyKwh: true, serverReceivedAt: true,
+          },
         },
         state: {
           select: {
@@ -95,12 +98,21 @@ export class DevicesService {
       });
     }
     const { telemetry, home, ...details } = device;
+    const measurement = telemetry?.[0];
+    const powerFactor = measurement?.powerFactor?.toNumber() ?? null;
     return {
       ...details,
       home: { name: home.name, timezone: home.timezone, currency: home.currency },
       relayPilotEnabled: device.type === "TELEMETRY_SMART_PLUG" && canUseRelayPilot(device),
-      powerFactor: telemetry?.[0]?.powerFactor?.toNumber() ?? null,
-      measurementReceivedAt: telemetry?.[0]?.serverReceivedAt ?? null,
+      frequencyHz: measurement?.frequencyHz?.toNumber() ?? null,
+      powerFactor,
+      phaseRelation: measurement?.phaseRelation ?? null,
+      reactiveMagnitudeVar: measurement && powerFactor != null && powerFactor >= 0 && powerFactor <= 1
+        ? measurement.voltageV.toNumber() * measurement.currentA.toNumber() * Math.sin(Math.acos(powerFactor))
+        : null,
+      sessionEnergyKwh: measurement?.sessionEnergyKwh?.toNumber() ?? null,
+      measurementBootId: measurement?.bootId ?? null,
+      measurementReceivedAt: measurement?.serverReceivedAt ?? null,
       ratedCurrentA: device.ratedCurrentA.toNumber(),
       state: device.state
         ? {

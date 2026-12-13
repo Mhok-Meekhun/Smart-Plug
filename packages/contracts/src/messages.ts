@@ -18,7 +18,10 @@ const messageEnvelopeSchema = z.object({
 
 export const telemetryPayloadSchema = messageEnvelopeSchema.extend({
   sequence: z.number().int().nonnegative(),
-  ...electricalMetricsSchema.shape
+  ...electricalMetricsSchema.shape,
+  bootId: z.string().regex(/^[0-9a-f]{8}$/).optional(),
+  sessionEnergyKwh: z.number().finite().min(0).max(99_999_999).optional(),
+  phaseRelation: z.enum(["undetermined", "near_unity", "leading_assumed", "lagging_assumed"]).optional()
 });
 
 export const deviceStatePayloadSchema = messageEnvelopeSchema.extend({

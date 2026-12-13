@@ -5,6 +5,22 @@ import { DevicesService } from "./devices.service.js";
 describe("DevicesService", () => {
   afterEach(() => vi.unstubAllEnvs());
 
+  it("estimates Q from the latest telemetry PF and returns its boot energy separately", async () => {
+    const decimal = (value: number) => ({ toNumber: () => value });
+    const findFirst = vi.fn().mockResolvedValue({
+      id: "plug", ratedCurrentA: decimal(10), state: null,
+      home: { name: "Home", timezone: "Asia/Bangkok", currency: "THB" },
+      telemetry: [{
+        voltageV: decimal(230), currentA: decimal(1), powerFactor: decimal(0.8),
+        bootId: "abcd0123", sessionEnergyKwh: decimal(0), phaseRelation: "undetermined",
+      }],
+    });
+    const service = new DevicesService({ device: { findFirst } } as unknown as PrismaService);
+    const result = await service.getForUser("owner", "plug");
+    expect(result.reactiveMagnitudeVar).toBeCloseTo(138);
+    expect(result).toMatchObject({ measurementBootId: "abcd0123", sessionEnergyKwh: 0, phaseRelation: "undetermined" });
+  });
+
   it("registers telemetry-only plugs without inventing online status or measurements", async () => {
     const findFirst = vi.fn().mockResolvedValue({ id: "home-1" });
     const create = vi.fn().mockResolvedValue({ id: "device-1", name: "ESP32" });

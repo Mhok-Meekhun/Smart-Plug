@@ -31,7 +31,6 @@ type Device = {
     voltageV: number | null;
     currentA: number | null;
     powerW: number | null;
-    energyKwh: number | null;
   } | null;
 };
 
@@ -223,10 +222,10 @@ export function DeviceList({ initialRoomId = "" }: { initialRoomId?: string }) {
                   </div>
                   <div className="rounded-xl border border-[#e5ebe6] p-2">
                     <dt className="text-[.65rem] text-[#7b857d]">
-                      {t("energy")}
+                      {detailText("power")}
                     </dt>
                     <dd className="metric-number mt-1 text-sm font-bold">
-                      {number.format(device.state?.energyKwh ?? 0)} kWh
+                      {device.state?.powerW == null ? "—" : number.format(device.state.powerW)} W
                     </dd>
                   </div>
                 </dl>

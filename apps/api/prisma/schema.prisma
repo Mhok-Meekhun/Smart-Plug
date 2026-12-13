@@ -220,6 +220,9 @@ model TelemetryReading {
   currentA          Decimal  @map("current_a") @db.Decimal(9, 3)
   powerW            Decimal  @map("power_w") @db.Decimal(10, 2)
   energyKwh         Decimal  @map("energy_kwh") @db.Decimal(14, 6)
+  bootId            String?  @map("boot_id") @db.VarChar(8)
+  sessionEnergyKwh  Decimal? @map("session_energy_kwh") @db.Decimal(14, 6)
+  phaseRelation     String?  @map("phase_relation") @db.VarChar(24)
   frequencyHz       Decimal? @map("frequency_hz") @db.Decimal(6, 2)
   powerFactor       Decimal? @map("power_factor") @db.Decimal(5, 4)
   signalStrengthDbm Int?     @map("signal_strength_dbm") @db.SmallInt
