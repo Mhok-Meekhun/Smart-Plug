@@ -144,7 +144,7 @@ export function OnboardingFlow() {
       <aside className="panel h-fit p-6 md:p-7">
         <div className="flex items-center gap-3"><span className="grid size-11 place-items-center rounded-2xl bg-[#e8f7eb] text-[#218f41]"><ShieldCheck size={22}/></span><div><p className="text-xs font-bold tracking-[.14em] text-[#218f41]">{t("eyebrow")}</p><h2 className="mt-1 text-xl font-black">{t("progress")}</h2></div></div>
         <ol className="mt-7 space-y-3">
-          {stages.map(({ label, done, icon: Icon }, index) => <li key={label} className={`flex items-center gap-3 rounded-2xl border p-4 ${done ? "border-[#cce7d1] bg-[#f0f9f2]" : "border-[#e2e9e3] bg-white"}`}><span className={`grid size-9 place-items-center rounded-xl ${done ? "bg-[#269c47] text-white" : "bg-[#f0f3f0] text-[#6f7a71]"}`}>{done ? <Check size={18}/> : <Icon size={18}/>}</span><div><p className="text-xs font-bold text-[#7a857c]">{index + 1}</p><p className="font-bold">{label}</p></div></li>)}
+          {stages.map(({ label, done, icon: Icon }, index) => <li key={label} className={`flex items-center gap-3 rounded-2xl border p-4 ${done ? "border-[#cce7d1] bg-[#f0f9f2]" : "border-[#e2e9e3] bg-white"}`}><span className={`grid size-9 place-items-center rounded-xl ${done ? "bg-[#269c47] text-white" : "bg-[#f0f3f0] text-[#6f7a71]"}`}>{done ? <Check size={18}/> : <Icon size={18}/>}</span><div><p className="text-xs font-bold text-[#46545d]">{index + 1}</p><p className="font-bold">{label}</p></div></li>)}
         </ol>
         <p className="mt-5 rounded-2xl bg-[#fff8e8] p-4 text-xs leading-6 text-[#76571b]">{t("simulationNote")}</p>
       </aside>

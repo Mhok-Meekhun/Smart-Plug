@@ -1,3 +1,4 @@
+import { AssistantController } from "./assistant/assistant.controller.js";
 import { Module } from "@nestjs/common";
 import { AccountModule } from "./account/account.module.js";
 import { APP_GUARD } from "@nestjs/core";
@@ -13,7 +14,7 @@ import { SchedulesModule } from "./schedules/schedules.module.js";
 
 @Module({
   imports: [DatabaseModule, AuthModule, AccountModule, HomesModule, DevicesModule, EnergyModule, SchedulesModule, ProvisioningModule],
-  controllers: [HealthController],
+  controllers: [HealthController, AssistantController],
   providers: [
     {
       provide: APP_GUARD,

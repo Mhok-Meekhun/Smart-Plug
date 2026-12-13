@@ -15,6 +15,7 @@ export function PowerToggle({
   currentLimitPending = false,
   tripActive = false,
   appearance = "switch",
+  label,
 }: {
   deviceId: string;
   initialState: boolean | null;
@@ -25,6 +26,7 @@ export function PowerToggle({
   currentLimitPending?: boolean;
   tripActive?: boolean;
   appearance?: "switch" | "buttons";
+  label?: string;
 }) {
   const t = useTranslations("Device");
   const limit = useTranslations("CurrentLimit");
@@ -119,6 +121,7 @@ export function PowerToggle({
 
   if (appearance === "buttons") {
     const busy = pending || waitingFor != null;
+    const status = relayState === true && !unavailable ? "on" : "neutral";
 
     return (
       <section aria-labelledby={headingId} className="relay-controls">
@@ -127,32 +130,36 @@ export function PowerToggle({
             <CirclePower size={17} aria-hidden="true" />
             {t("relayControls")}
           </h2>
-          <p role="status" className="text-xs font-semibold text-white/85">
-            {relayState == null ? t("relayUnknown") : t(relayState ? "relayOn" : "relayOff")}
+        </div>
+        <div className="relay-status-row" data-state={status}>
+          <span className="text-sm text-(--ui-muted)">{t("relayStatusLabel")}</span>
+          <p role="status" className="relay-badge" data-state={status}>
+            <span className="relay-status-dot" aria-hidden="true" />
+            {relayState == null ? t("relayUnknown") : t(relayState ? "relayIsOn" : "relayIsOff")}
           </p>
         </div>
         <div className="mt-3 grid grid-cols-2 gap-2">
-          <button type="button" className="relay-action relay-action-on"
+          <button type="button" className="relay-action" data-command="on"
             onClick={() => requestState(true)} disabled={busy || unavailable || currentLimitPending}
             aria-describedby={unavailableReason ? reasonId : undefined}>
             <Power size={16} aria-hidden="true" />
             {t("relayTurnOn")}
           </button>
-          <button type="button" className="relay-action relay-action-off"
+          <button type="button" className="relay-action" data-command="off"
             onClick={() => requestState(false)} disabled={busy || unavailable}
             aria-describedby={unavailableReason ? reasonId : undefined}>
             <Power size={16} aria-hidden="true" />
             {t("relayTurnOff")}
           </button>
         </div>
-        {unavailableReason ? <p id={reasonId} className="mt-3 text-sm leading-relaxed text-white/85">{unavailableReason}</p> : null}
-        {!unavailable && currentLimitPending && <p className="mt-3 text-sm text-white/85">{limit("waiting")}</p>}
-        {!unavailable && tripActive && <p role="status" className="mt-3 text-sm text-white/85">{limit("tripRetry")}</p>}
-        {busy ? <p role="status" className="mt-3 flex items-center gap-2 text-sm text-white/85">
+        {unavailableReason ? <p id={reasonId} className="mt-3 text-sm leading-relaxed text-(--ui-muted)">{unavailableReason}</p> : null}
+        {!unavailable && currentLimitPending && <p className="mt-3 text-sm text-(--ui-muted)">{limit("waiting")}</p>}
+        {!unavailable && tripActive && <p role="status" className="mt-3 text-sm text-(--ui-muted)">{limit("tripRetry")}</p>}
+        {busy ? <p role="status" className="relay-waiting">
           <LoaderCircle size={16} aria-hidden="true" className="animate-spin" />
           {pending ? t("pending") : t("relayWaiting")}
         </p> : null}
-        {error ? <p role="alert" className="mt-3 text-sm font-semibold text-red-100">{error}</p> : null}
+        {error ? <p role="alert" className="relay-error">{error}</p> : null}
       </section>
     );
   }
@@ -165,7 +172,7 @@ export function PowerToggle({
         disabled={pending || unavailable}
         role="switch"
         aria-checked={relayState ?? false}
-        aria-label={`${relayState ? t("on") : t("off")}: ${pending ? t("pending") : ""}`}
+        aria-label={label ?? t(relayState ? "on" : "off")}
         className={`relative h-8 w-13 rounded-full transition-colors duration-300 ${relayState ? "bg-[#259d48]" : "bg-[#dce3de]"} disabled:opacity-60`}
       >
         <span className={`absolute top-1 grid size-6 place-items-center rounded-full bg-white shadow-sm transition-[left] duration-300 ${relayState ? "left-6" : "left-1"}`}>

@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowRight, LoaderCircle, LockKeyhole, Mail, Zap } from "lucide-react";
+import { ArrowRight, LoaderCircle, LockKeyhole, Mail } from "lucide-react";
 import { useLocale, useTranslations } from "next-intl";
 import { useEffect, useState, useTransition } from "react";
 import { Link, useRouter } from "../i18n/navigation";
@@ -13,7 +13,7 @@ import {
   createClient,
   createRecoveryRequestClient,
 } from "../lib/supabase/client";
-import { LanguageSwitcher } from "./language-switcher";
+import { AuthShell } from "./auth-shell";
 
 export function PasswordRecoveryForm({
   mode,
@@ -119,155 +119,120 @@ export function PasswordRecoveryForm({
   }
 
   return (
-    <main className="auth-layout grid min-h-screen lg:grid-cols-[1.05fr_.95fr]">
-      <section className="auth-hero relative hidden overflow-hidden p-12 text-white lg:flex lg:flex-col">
-        <div className="absolute -left-24 top-36 size-96 rounded-full border-[70px] border-white/5" />
-        <div className="relative flex items-center gap-3 text-xl font-black">
-          <span className="grid size-11 place-items-center rounded-2xl bg-[#29a84b]">
-            <Zap size={22} fill="currentColor" />
-          </span>
-          {locale === "th" ? "บ้านประหยัด" : "Baan Prayat"}
-        </div>
-        <div className="relative my-auto max-w-xl">
-          <p className="text-xs font-bold tracking-[.2em] text-[#8be0a2]">
-            ACCOUNT RECOVERY
-          </p>
-          <h1 className="mt-5 text-5xl font-black leading-[1.08] tracking-[-.05em]">
-            {t("recoveryHero")}
-          </h1>
-          <p className="mt-6 max-w-lg text-lg leading-8 text-white/65">
-            {t("recoveryHeroBody")}
-          </p>
-        </div>
-      </section>
+    <AuthShell>
+      <h1 className="auth-heading text-3xl font-black sm:text-4xl">
+        {t(mode === "request" ? "forgotPasswordTitle" : "resetPasswordTitle")}
+      </h1>
+      {(mode === "request" || recoveryReady) && (
+        <p className="mt-3 text-sm leading-6 text-[#69746c]">
+          {t(mode === "request" ? "forgotPasswordBody" : "resetPasswordBody")}
+        </p>
+      )}
 
-      <section className="auth-content flex items-center justify-center px-5 py-10 md:px-10">
-        <div className="w-full max-w-md">
-          <div className="mb-8 flex items-center justify-between lg:justify-end">
-            <div className="flex items-center gap-2 font-black lg:hidden">
-              <span className="grid size-9 place-items-center rounded-xl bg-[#39748a] text-white">
-                <Zap size={18} fill="currentColor" />
+      {checkingRecovery ? (
+        <p
+          role="status"
+          className="mt-8 flex items-center gap-3 rounded-xl bg-green-50 p-4 text-sm text-green-800"
+        >
+          <LoaderCircle className="animate-spin" size={19} />
+          {t("checkingRecovery")}
+        </p>
+      ) : null}
+
+      {!checkingRecovery && mode === "update" && !recoveryReady ? (
+        <div className="mt-8 space-y-4">
+          {error ? (
+            <p
+              role="alert"
+              className="rounded-xl bg-red-50 p-3 text-sm text-red-700"
+            >
+              {error}
+            </p>
+          ) : null}
+          <Link
+            className="flex h-13 w-full items-center justify-center gap-2 rounded-2xl bg-[#0e3545] font-bold text-white shadow-lg shadow-green-900/15 transition hover:bg-[#167b34]"
+            href="/auth/forgot-password"
+          >
+            {t("requestNewRecovery")}
+            <ArrowRight size={18} />
+          </Link>
+        </div>
+      ) : null}
+
+      {!checkingRecovery && (mode === "request" || recoveryReady) ? (
+        <form action={submit} className="mt-8 space-y-4">
+          {mode === "request" ? (
+            <label className="block">
+              <span className="auth-label">
+                {t("email")}
               </span>
-              {locale === "th" ? "บ้านประหยัด" : "Baan Prayat"}
-            </div>
-            <LanguageSwitcher />
-          </div>
-          <p className="text-xs font-bold tracking-[.16em] text-[#218f41]">
-            {mode === "request" ? "RECOVER ACCOUNT" : "SET NEW PASSWORD"}
-          </p>
-          <h2 className="mt-3 text-4xl font-black tracking-[-.04em]">
-            {t(mode === "request" ? "forgotPasswordTitle" : "resetPasswordTitle")}
-          </h2>
-          <p className="mt-3 text-sm leading-6 text-[#69746c]">
-            {t(mode === "request" ? "forgotPasswordBody" : "resetPasswordBody")}
-          </p>
+              <span className="auth-field">
+                <Mail size={18} aria-hidden="true" />
+                <input
+                  required
+                  type="email"
+                  name="email"
+                  autoComplete="email"
 
-          {checkingRecovery ? (
+                />
+              </span>
+            </label>
+          ) : (
+            <>
+              <PasswordField label={t("newPassword")} name="password" />
+              <PasswordField
+                label={t("confirmPassword")}
+                name="passwordConfirmation"
+              />
+            </>
+          )}
+
+          {error ? (
+            <p
+              role="alert"
+              className="rounded-xl bg-red-50 p-3 text-sm text-red-700"
+            >
+              {error}
+            </p>
+          ) : null}
+          {notice ? (
             <p
               role="status"
-              className="mt-8 flex items-center gap-3 rounded-xl bg-green-50 p-4 text-sm text-green-800"
+              className="rounded-xl bg-green-50 p-3 text-sm text-green-800"
             >
-              <LoaderCircle className="animate-spin" size={19} />
-              {t("checkingRecovery")}
+              {notice}
             </p>
           ) : null}
 
-          {!checkingRecovery && mode === "update" && !recoveryReady ? (
-            <div className="mt-8 space-y-4">
-              {error ? (
-                <p
-                  role="alert"
-                  className="rounded-xl bg-red-50 p-3 text-sm text-red-700"
-                >
-                  {error}
-                </p>
-              ) : null}
-              <Link
-                className="flex h-13 w-full items-center justify-center gap-2 rounded-2xl bg-[#285b70] font-bold text-white shadow-lg shadow-green-900/15 transition hover:bg-[#167b34]"
-                href="/auth/forgot-password"
-              >
-                {t("requestNewRecovery")}
-                <ArrowRight size={18} />
-              </Link>
-            </div>
-          ) : null}
+          <button
+            disabled={pending}
+            className="auth-submit"
+          >
+            {pending ? (
+              <LoaderCircle className="animate-spin" size={19} />
+            ) : null}
+            {t(mode === "request" ? "sendRecovery" : "savePassword")}
+            <ArrowRight size={18} />
+          </button>
+        </form>
+      ) : null}
 
-          {!checkingRecovery && (mode === "request" || recoveryReady) ? (
-            <form action={submit} className="mt-8 space-y-4">
-              {mode === "request" ? (
-                <label className="block">
-                  <span className="mb-2 block text-sm font-bold">
-                    {t("email")}
-                  </span>
-                  <span className="flex items-center gap-3 rounded-2xl border border-[#d1e1e8] bg-white px-4">
-                    <Mail size={18} className="text-[#7a857d]" />
-                    <input
-                      required
-                      type="email"
-                      name="email"
-                      autoComplete="email"
-                      className="h-13 min-w-0 flex-1 outline-none"
-                    />
-                  </span>
-                </label>
-              ) : (
-                <>
-                  <PasswordField label={t("newPassword")} name="password" />
-                  <PasswordField
-                    label={t("confirmPassword")}
-                    name="passwordConfirmation"
-                  />
-                </>
-              )}
-
-              {error ? (
-                <p
-                  role="alert"
-                  className="rounded-xl bg-red-50 p-3 text-sm text-red-700"
-                >
-                  {error}
-                </p>
-              ) : null}
-              {notice ? (
-                <p
-                  role="status"
-                  className="rounded-xl bg-green-50 p-3 text-sm text-green-800"
-                >
-                  {notice}
-                </p>
-              ) : null}
-
-              <button
-                disabled={pending}
-                className="flex h-13 w-full items-center justify-center gap-2 rounded-2xl bg-[#285b70] font-bold text-white shadow-lg shadow-green-900/15 transition hover:bg-[#167b34] disabled:opacity-60"
-              >
-                {pending ? (
-                  <LoaderCircle className="animate-spin" size={19} />
-                ) : null}
-                {t(mode === "request" ? "sendRecovery" : "savePassword")}
-                <ArrowRight size={18} />
-              </button>
-            </form>
-          ) : null}
-
-          <p className="mt-6 text-center text-sm text-[#69746c]">
-            <Link className="font-bold text-[#1c8b3d] underline-offset-4 hover:underline" href="/auth/login">
-              {t("backToLogin")}
-            </Link>
-          </p>
-        </div>
-      </section>
-    </main>
+      <p className="mt-6 text-center text-sm text-[#69746c]">
+        <Link className="auth-link" href="/auth/login">
+          {t("backToLogin")}
+        </Link>
+      </p>
+    </AuthShell>
   );
 }
 
 function PasswordField({ label, name }: { label: string; name: string }) {
   return (
     <label className="block">
-      <span className="mb-2 block text-sm font-bold">{label}</span>
-      <span className="flex items-center gap-3 rounded-2xl border border-[#d1e1e8] bg-white px-4">
-        <LockKeyhole size={18} className="text-[#7a857d]" />
-        <input required minLength={8} type="password" name={name} autoComplete="new-password" className="h-13 min-w-0 flex-1 outline-none" />
+      <span className="auth-label">{label}</span>
+      <span className="auth-field">
+        <LockKeyhole size={18} aria-hidden="true" />
+        <input required minLength={8} type="password" name={name} autoComplete="new-password"  />
       </span>
     </label>
   );

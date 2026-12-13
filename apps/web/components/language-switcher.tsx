@@ -33,12 +33,13 @@ export function LanguageSwitcher() {
     <button
       type="button"
       disabled={pending}
-      aria-label={locale === "th" ? "Switch to English" : "เปลี่ยนเป็นภาษาไทย"}
+      title={locale === "th" ? "Switch to English" : "เปลี่ยนเป็นภาษาไทย"}
       onClick={switchLanguage}
-      className="inline-flex h-10 items-center gap-2 rounded-full border border-[#dce6dd] bg-white px-3 text-sm font-semibold text-[#3f4d42] shadow-sm hover:border-[#a9cfb0] disabled:opacity-60"
+      className="language-switcher inline-flex h-11 items-center gap-2 rounded-full border border-[#dce6dd] bg-white px-3 text-sm font-semibold text-[#3f4d42] shadow-sm hover:border-[#a9cfb0] disabled:opacity-60"
     >
       <Languages size={17} aria-hidden="true" />
       {locale === "th" ? "EN" : "ไทย"}
+      <span className="sr-only">{locale === "th" ? " Switch to English" : " เปลี่ยนเป็นภาษาไทย"}</span>
     </button>
   );
 }

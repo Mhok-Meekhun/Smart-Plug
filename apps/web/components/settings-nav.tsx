@@ -16,7 +16,7 @@ export function SettingsNav() {
   const t = useTranslations("SettingsNav");
 
   return (
-    <nav aria-label={t("label")} className="mb-7 flex gap-2 overflow-x-auto pb-1">
+    <nav aria-label={t("label")} className="settings-nav">
       {items.map(({ href, key, icon: Icon }) => {
         const active = pathname === href;
         return (
@@ -24,7 +24,6 @@ export function SettingsNav() {
             key={href}
             href={href}
             aria-current={active ? "page" : undefined}
-            className={`inline-flex min-h-11 shrink-0 items-center gap-2 rounded-2xl border px-4 text-sm font-bold transition ${active ? "border-[#39748a] bg-[#e2f0f5] text-[#177534]" : "border-[#d1e1e8] bg-white text-[#667269] hover:border-[#a8cdb0]"}`}
           >
             <Icon size={17} aria-hidden="true" />
             {t(key)}

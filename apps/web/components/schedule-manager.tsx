@@ -26,6 +26,7 @@ import {
 } from "react";
 import { Link } from "../i18n/navigation";
 import { apiRequest } from "../lib/api-client";
+import { demoMode } from "../lib/supabase/config";
 import { roomName } from "../lib/rooms";
 import { ApplianceIcon } from "./appliance-icon";
 import { ScheduleExperiment } from "./schedule-experiment";
@@ -212,7 +213,7 @@ export function ScheduleManager() {
         </p>
         <Link
           href="/devices/add"
-          className="mt-5 rounded-2xl bg-[#285b70] px-5 py-3 font-bold text-white"
+          className="mt-5 rounded-2xl bg-[#0e3545] px-5 py-3 font-bold text-white"
         >
           {t("addDevice")}
         </Link>
@@ -220,15 +221,140 @@ export function ScheduleManager() {
     );
 
   return (
-    <div className="stagger-in grid items-start gap-6 lg:grid-cols-[.9fr_1.1fr]">
-      <section className="panel p-5 md:p-7">
+    <div className="stagger-in grid items-start gap-6 lg:grid-cols-[1.1fr_.9fr]">
+      <div className="space-y-4">
+        <div className="flex gap-3 rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm leading-6 text-amber-900">
+          <ShieldAlert className="mt-0.5 shrink-0" size={19} />
+          <div>
+            <p className="font-black">{t("executionNoticeTitle")}</p>
+            <p className="mt-1 text-xs leading-5">{t(demoMode() ? "demoExecutionNotice" : "executionNoticeBody")}</p>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-xl font-black">{t("listTitle")}</h2>
+            <p className="mt-1 text-xs text-[#46545d]">
+              {t("count", { count: schedules.length })}
+            </p>
+          </div>
+          <a className="ruan-action" href="#new-schedule"><Plus size={16} aria-hidden="true" />{t("createTitle")}</a>
+        </div>
+        {schedules.length === 0 ? (
+          <div className="panel flex min-h-56 flex-col items-center justify-center p-7 text-center">
+            <Clock3 size={31} className="text-[#249544]" />
+            <h3 className="mt-4 font-black">{t("emptyTitle")}</h3>
+            <p className="mt-2 max-w-sm text-sm leading-6 text-[#46545d]">
+              {t("emptyBody")}
+            </p>
+          </div>
+        ) : (
+          schedules.map((schedule) => {
+            const latestExecution = schedule.executions[0];
+            return (
+              <article
+                key={schedule.id}
+                className={`device-card p-5 transition ${schedule.enabled ? "" : "opacity-70"}`}
+              >
+                <div className="flex items-start gap-4">
+                  <span
+                    className={`grid size-11 shrink-0 place-items-center rounded-2xl ${schedule.desiredRelayState ? "bg-[#e2f0f5] text-[#1e8e3e]" : "bg-[#eef1ee] text-[#667169]"}`}
+                  >
+                    {schedule.desiredRelayState ? (
+                      <PlayCircle size={21} />
+                    ) : (
+                      <PauseCircle size={21} />
+                    )}
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="font-black">{schedule.name}</h3>
+                      <span
+                        className={`rounded-full px-2 py-1 text-[.65rem] font-bold ${schedule.enabled ? "bg-green-50 text-green-800" : "bg-slate-100 text-slate-600"}`}
+                      >
+                        {schedule.enabled ? t("enabled") : t("disabled")}
+                      </span>
+                    </div>
+                    <p className="mt-1 text-xs text-[#46545d]">
+                      <ApplianceIcon name={schedule.device.name} size={32} /> {schedule.device.name}
+                      {schedule.device.room ? (
+                        <>
+                          <MapPin className="mx-1 inline" size={12} />
+                          {roomName(schedule.device.room, locale)}
+                        </>
+                      ) : null}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={pending && updatingId === schedule.id}
+                    onClick={() => toggle(schedule)}
+                    aria-label={schedule.enabled ? t("disable") : t("enable")}
+                    aria-pressed={schedule.enabled}
+                    className={`grid size-11 shrink-0 place-items-center rounded-full ${schedule.enabled ? "bg-[#e2f0f5] text-[#1d9140]" : "bg-[#eef1ee] text-[#727d74]"}`}
+                  >
+                    {pending && updatingId === schedule.id ? (
+                      <LoaderCircle className="animate-spin" size={20} />
+                    ) : schedule.enabled ? (
+                      <ToggleRight size={27} />
+                    ) : (
+                      <ToggleLeft size={27} />
+                    )}
+                  </button>
+                </div>
+                <div className="mt-4 grid gap-3 rounded-2xl bg-[#f5f8f5] p-4 sm:grid-cols-2">
+                  <div>
+                    <p className="text-[.68rem] font-bold uppercase tracking-wider text-[#46545d]">
+                      {t("timing")}
+                    </p>
+                    <p className="mt-1 text-sm font-bold">
+                      {schedule.kind === "ONCE"
+                        ? t("onceAt", {
+                            value: schedule.executeAt
+                              ? dateTime.format(new Date(schedule.executeAt))
+                              : "—",
+                          })
+                        : `${clockValue(schedule.localTime)} · ${schedule.weekdays.map((day) => t(`weekday${day}`)).join(" ")}`}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-[.68rem] font-bold uppercase tracking-wider text-[#46545d]">
+                      {t("nextRun")}
+                    </p>
+                    <p className="mt-1 text-sm font-bold">
+                      {schedule.nextRunAt
+                        ? dateTime.format(new Date(schedule.nextRunAt))
+                        : t("notScheduled")}
+                    </p>
+                  </div>
+                </div>
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span
+                    className={`font-bold ${schedule.desiredRelayState ? "text-[#315f72]" : "text-[#46545d]"}`}
+                  >
+                    {schedule.desiredRelayState
+                      ? t("willTurnOn")
+                      : t("willTurnOff")}
+                  </span>
+                  <span className="flex items-center gap-1 text-[#46545d]">
+                    <History size={13} />
+                    {latestExecution
+                      ? `${t("lastExecution", { status: t(`status${latestExecution.status}`) })}${latestExecution.command ? ` · ${latestExecution.command.status}${latestExecution.command.acknowledgedAt ? ` · ${new Date(latestExecution.command.acknowledgedAt).toLocaleString(locale, { timeZone: "Asia/Bangkok" })}` : ""}` : ""}`
+                      : t("noExecutions")}
+                  </span>
+                </div>
+              </article>
+            );
+          })
+        )}
+      </div>
+      <section id="new-schedule" tabIndex={-1} className="panel scroll-mt-24 p-5 md:p-7">
         <div className="flex items-center gap-3">
           <span className="grid size-11 place-items-center rounded-2xl bg-[#e2f0f5] text-[#1e8e3e]">
             <Plus size={21} />
           </span>
           <div>
             <h2 className="text-xl font-black">{t("createTitle")}</h2>
-            <p className="mt-1 text-xs text-[#748078]">{t("bangkokTime")}</p>
+            <p className="mt-1 text-xs text-[#46545d]">{t("bangkokTime")}</p>
           </div>
         </div>
         {formError ? (
@@ -283,7 +409,7 @@ export function ScheduleManager() {
                   type="button"
                   aria-pressed={kind === value}
                   onClick={() => setKind(value)}
-                  className={`h-11 rounded-xl text-sm font-bold ${kind === value ? "bg-white text-[#197c37] shadow-sm" : "text-[#69746b]"}`}
+                  className={`h-11 rounded-xl text-sm font-bold ${kind === value ? "bg-white text-[#197c37] shadow-sm" : "text-[#46545d]"}`}
                 >
                   {value === "REPEATING" ? t("repeating") : t("once")}
                 </button>
@@ -299,7 +425,7 @@ export function ScheduleManager() {
                   type="button"
                   aria-pressed={relayState === value}
                   onClick={() => setRelayState(value)}
-                  className={`flex h-12 items-center justify-center gap-2 rounded-2xl border font-bold ${relayState === value ? "border-[#2aa34b] bg-[#e2f0f5] text-[#197c37]" : "border-[#d1e1e8] bg-white text-[#69746b]"}`}
+                  className={`flex h-12 items-center justify-center gap-2 rounded-2xl border font-bold ${relayState === value ? "border-[#2aa34b] bg-[#e2f0f5] text-[#197c37]" : "border-[#d1e1e8] bg-white text-[#46545d]"}`}
                 >
                   {value ? <PlayCircle size={19} /> : <PauseCircle size={19} />}{" "}
                   {value ? t("turnOn") : t("turnOff")}
@@ -320,7 +446,7 @@ export function ScheduleManager() {
               />
             </label>
           ) : (
-            <div className="space-y-4">
+          <div className="space-y-4">
               <label className="block">
                 <span className="mb-2 block text-sm font-bold">
                   {t("time")}
@@ -358,7 +484,7 @@ export function ScheduleManager() {
           )}
           <button
             disabled={pending}
-            className="inline-flex h-12 w-full items-center justify-center gap-2 rounded-2xl bg-[#285b70] font-bold text-white shadow-lg shadow-green-900/15 disabled:opacity-60"
+            className="inline-flex h-12 w-full items-center justify-center gap-2 rounded-2xl bg-[#0e3545] font-bold text-white shadow-lg shadow-green-900/15 disabled:opacity-60"
           >
             {pending && !updatingId ? (
               <LoaderCircle className="animate-spin" size={18} />
@@ -369,129 +495,6 @@ export function ScheduleManager() {
           </button>
         </form>
       </section>
-
-      <div className="space-y-4">
-        <div className="flex gap-3 rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm leading-6 text-amber-900">
-          <ShieldAlert className="mt-0.5 shrink-0" size={19} />
-          <div>
-            <p className="font-black">{t("executionNoticeTitle")}</p>
-            <p className="mt-1 text-xs leading-5">{t("executionNoticeBody")}</p>
-          </div>
-        </div>
-        <div>
-          <h2 className="text-xl font-black">{t("listTitle")}</h2>
-          <p className="mt-1 text-xs text-[#748078]">
-            {t("count", { count: schedules.length })}
-          </p>
-        </div>
-        {schedules.length === 0 ? (
-          <div className="panel flex min-h-56 flex-col items-center justify-center p-7 text-center">
-            <Clock3 size={31} className="text-[#249544]" />
-            <h3 className="mt-4 font-black">{t("emptyTitle")}</h3>
-            <p className="mt-2 max-w-sm text-sm leading-6 text-[#707b72]">
-              {t("emptyBody")}
-            </p>
-          </div>
-        ) : (
-          schedules.map((schedule) => {
-            const latestExecution = schedule.executions[0];
-            return (
-              <article
-                key={schedule.id}
-                className={`device-card p-5 transition ${schedule.enabled ? "" : "opacity-70"}`}
-              >
-                <div className="flex items-start gap-4">
-                  <span
-                    className={`grid size-11 shrink-0 place-items-center rounded-2xl ${schedule.desiredRelayState ? "bg-[#e2f0f5] text-[#1e8e3e]" : "bg-[#eef1ee] text-[#667169]"}`}
-                  >
-                    {schedule.desiredRelayState ? (
-                      <PlayCircle size={21} />
-                    ) : (
-                      <PauseCircle size={21} />
-                    )}
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <h3 className="font-black">{schedule.name}</h3>
-                      <span
-                        className={`rounded-full px-2 py-1 text-[.65rem] font-bold ${schedule.enabled ? "bg-green-50 text-green-800" : "bg-slate-100 text-slate-600"}`}
-                      >
-                        {schedule.enabled ? t("enabled") : t("disabled")}
-                      </span>
-                    </div>
-                    <p className="mt-1 text-xs text-[#748078]">
-                      <ApplianceIcon name={schedule.device.name} size={32} /> {schedule.device.name}
-                      {schedule.device.room ? (
-                        <>
-                          <MapPin className="mx-1 inline" size={12} />
-                          {roomName(schedule.device.room, locale)}
-                        </>
-                      ) : null}
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    disabled={pending && updatingId === schedule.id}
-                    onClick={() => toggle(schedule)}
-                    aria-label={schedule.enabled ? t("disable") : t("enable")}
-                    aria-pressed={schedule.enabled}
-                    className={`grid size-11 shrink-0 place-items-center rounded-full ${schedule.enabled ? "bg-[#e2f0f5] text-[#1d9140]" : "bg-[#eef1ee] text-[#727d74]"}`}
-                  >
-                    {pending && updatingId === schedule.id ? (
-                      <LoaderCircle className="animate-spin" size={20} />
-                    ) : schedule.enabled ? (
-                      <ToggleRight size={27} />
-                    ) : (
-                      <ToggleLeft size={27} />
-                    )}
-                  </button>
-                </div>
-                <div className="mt-4 grid gap-3 rounded-2xl bg-[#f5f8f5] p-4 sm:grid-cols-2">
-                  <div>
-                    <p className="text-[.68rem] font-bold uppercase tracking-wider text-[#7a857c]">
-                      {t("timing")}
-                    </p>
-                    <p className="mt-1 text-sm font-bold">
-                      {schedule.kind === "ONCE"
-                        ? t("onceAt", {
-                            value: schedule.executeAt
-                              ? dateTime.format(new Date(schedule.executeAt))
-                              : "—",
-                          })
-                        : `${clockValue(schedule.localTime)} · ${schedule.weekdays.map((day) => t(`weekday${day}`)).join(" ")}`}
-                    </p>
-                  </div>
-                  <div>
-                    <p className="text-[.68rem] font-bold uppercase tracking-wider text-[#7a857c]">
-                      {t("nextRun")}
-                    </p>
-                    <p className="mt-1 text-sm font-bold">
-                      {schedule.nextRunAt
-                        ? dateTime.format(new Date(schedule.nextRunAt))
-                        : t("notScheduled")}
-                    </p>
-                  </div>
-                </div>
-                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <span
-                    className={`font-bold ${schedule.desiredRelayState ? "text-[#315f72]" : "text-[#69746b]"}`}
-                  >
-                    {schedule.desiredRelayState
-                      ? t("willTurnOn")
-                      : t("willTurnOff")}
-                  </span>
-                  <span className="flex items-center gap-1 text-[#7a857c]">
-                    <History size={13} />
-                    {latestExecution
-                      ? `${t("lastExecution", { status: t(`status${latestExecution.status}`) })}${latestExecution.command ? ` · ${latestExecution.command.status}${latestExecution.command.acknowledgedAt ? ` · ${new Date(latestExecution.command.acknowledgedAt).toLocaleString(locale, { timeZone: "Asia/Bangkok" })}` : ""}` : ""}`
-                      : t("noExecutions")}
-                  </span>
-                </div>
-              </article>
-            );
-          })
-        )}
-      </div>
       <div className="lg:col-span-2"><ScheduleExperiment /></div>
     </div>
   );

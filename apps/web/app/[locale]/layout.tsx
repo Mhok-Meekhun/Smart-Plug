@@ -4,10 +4,12 @@ import { setRequestLocale } from "next-intl/server";
 import { notFound } from "next/navigation";
 import { routing } from "../../i18n/routing";
 import "../globals.css";
+import "../workspace.css";
 
 export const metadata: Metadata = {
   title: { default: "RUAN AI | Smart Home Energy", template: "%s | RUAN AI" },
-  description: "Monitor and manage smart-plug energy use in Thai or English."
+  description: "Monitor and manage smart-plug energy use in Thai or English.",
+  icons: { icon: "/ruan-ai-logo.png" },
 };
 
 export function generateStaticParams() {

@@ -1,18 +1,14 @@
 "use client";
 
 import {
-  Activity,
   ArrowLeft,
   CalendarClock,
-  CircleGauge,
   Clock3,
-  Gauge,
   LoaderCircle,
   MapPin,
   ShieldCheck,
   Wifi,
   WifiOff,
-  Zap,
 } from "lucide-react";
 import { useLocale, useTranslations } from "next-intl";
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -205,7 +201,9 @@ export function DeviceDetail({ deviceId }: { deviceId: string }) {
   const fresh = !telemetryOnly || (measurementAt != null && Date.now() - Date.parse(measurementAt) < 20_000);
   const readings = telemetryOnly && !fresh ? null : device.state;
   const powerW = online ? readings?.powerW : null;
-  const powerFactor = online && fresh ? device.powerFactor : null;
+  const measuredPf = device.powerFactor;
+  const powerFactor = online && fresh && measuredPf != null && Number.isFinite(measuredPf) &&
+    measuredPf >= 0 && measuredPf <= 1 ? measuredPf : null;
   const phaseLabel = powerFactor == null ? undefined :
     device.phaseRelation === "leading_assumed" ? t("leadingAssumed") :
     device.phaseRelation === "lagging_assumed" ? t("laggingAssumed") :
@@ -228,28 +226,24 @@ export function DeviceDetail({ deviceId }: { deviceId: string }) {
       label: t("voltage"),
       value: readings?.voltageV,
       unit: "V",
-      icon: Zap,
-      tone: "bg-[#e2f0f5] text-[#218d40]",
     },
     {
       label: t("current"),
       value: readings?.currentA,
       unit: "A",
-      icon: Activity,
-      tone: "bg-[#eaf4fb] text-[#2678b9]",
     },
     {
       label: t("power"),
       value: readings?.powerW,
       unit: "W",
-      icon: Gauge,
-      tone: "bg-[#fff5df] text-[#a96b0a]",
     },
     ...(telemetryOnly ? [
-      { label: t("frequency"), value: online && fresh ? device.frequencyHz : null, unit: "Hz", icon: Activity, tone: "bg-[#eaf4fb] text-[#2678b9]" },
-      { label: t("powerFactor"), value: powerFactor, note: phaseLabel, unit: "", icon: Activity, tone: "bg-[#eaf4fb] text-[#2678b9]" },
-      { label: t("reactiveMagnitude"), value: online && fresh ? device.reactiveMagnitudeVar : null, unit: "var", icon: CircleGauge, tone: "bg-[#f0ebfb] text-[#69449e]" },
-      { label: t("equivalentAngle"), value: powerFactor == null ? null : Math.round(Math.acos(powerFactor) * 1800 / Math.PI) / 10, unit: "°", icon: Gauge, tone: "bg-[#fff5df] text-[#a96b0a]" },
+      { label: t("frequency"), value: online && fresh ? device.frequencyHz : null, unit: "Hz" },
+      { label: t("reactiveMagnitude"), value: online && fresh ? device.reactiveMagnitudeVar : null, unit: "var" },
+    ] : []),
+    ...(telemetryOnly || simulated || device.powerFactor != null ? [
+      { label: t("powerFactor"), value: powerFactor, note: telemetryOnly ? phaseLabel : undefined, unit: "" },
+      { label: t("equivalentAngle"), value: powerFactor == null ? null : Math.round(Math.acos(powerFactor) * 1800 / Math.PI) / 10, unit: "°" },
     ] : []),
   ];
 
@@ -265,68 +259,55 @@ export function DeviceDetail({ deviceId }: { deviceId: string }) {
       {telemetryOnly && <Link href={`/devices/${deviceId}/energy-test`} className="ml-4 inline-flex items-center gap-2 text-sm font-bold text-[#285b70] underline underline-offset-4">
         <Clock3 size={17} /> {locale === "th" ? "ทดสอบพลังงาน" : "Energy monitoring test"}
       </Link>}
-      <section className="reference-hero mt-5 p-6 text-white md:p-9">
-        <div className="grid items-center gap-8 lg:grid-cols-[1fr_minmax(17rem,.8fr)] lg:gap-12">
+      <section className="panel device-overview mt-5 p-5 md:p-7">
+        <div className="grid items-start gap-5 lg:grid-cols-[1fr_minmax(17rem,.8fr)]">
           <div className="flex items-start gap-4">
-            <span className="grid size-18 shrink-0 place-items-center rounded-2xl bg-white/85">
+            <span className="grid size-18 shrink-0 place-items-center rounded-xl bg-[#f0f2f3]">
               <ApplianceIcon size={62} name={device.name} />
             </span>
-            <div>
+            <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
-                <h1 className="text-3xl font-black tracking-[-.04em] md:text-5xl">
+                <h1 className="min-w-0 break-words text-3xl font-black tracking-[-.04em] md:text-5xl">
                   {device.name}
                 </h1>
                 {simulated ? (
-                  <span className="rounded-full bg-violet-200/15 px-3 py-1 text-xs font-bold text-violet-100">
+                  <span className="rounded-full bg-violet-50 px-3 py-1 text-xs font-bold text-violet-800">
                     {t("simulated")}
                   </span>
                 ) : telemetryOnly ? (
-                  <span className="rounded-full bg-white/15 px-3 py-1 text-xs font-bold">{t("telemetryOnly")}</span>
+                  <span className="rounded-full bg-[#f0f2f3] px-3 py-1 text-xs font-bold text-[#0e3545]">{t("telemetryOnly")}</span>
                 ) : null}
               </div>
-              <p className="mt-3 flex flex-wrap items-center gap-2 text-sm text-white/65">
+              <p className="mt-3 flex flex-wrap items-center gap-2 text-sm text-[#46545d]">
                 <MapPin size={15} />
                 {device.home.name} · {device.room ? roomName(device.room, locale) : t("noRoom")}
               </p>
               <div className="mt-5 flex flex-wrap gap-2">
                 <span
-                  className={`inline-flex items-center gap-2 rounded-full px-3 py-2 text-xs font-bold ${online ? "bg-green-300/15 text-green-100" : "bg-white/10 text-white/60"}`}
+                  className={`inline-flex items-center gap-2 rounded-full px-3 py-2 text-xs font-bold ${online ? "bg-green-50 text-green-800" : "bg-[#f0f2f3] text-[#46545d]"}`}
                 >
                   {online ? <Wifi size={14} /> : <WifiOff size={14} />}{" "}
                   {online ? d("online") : d("offline")}
                 </span>
-                <span className="rounded-full bg-white/10 px-3 py-2 text-xs font-bold text-white/70">
+                <span className="rounded-full bg-[#f0f2f3] px-3 py-2 text-xs font-bold text-[#46545d]">
                   {t("lastSeen")}:{" "}
                   {device.state?.lastSeenAt
                     ? dateTime.format(new Date(device.state.lastSeenAt))
                     : t("never")}
                 </span>
               </div>
-              {telemetryOnly && <p className="mt-3 text-xs font-bold text-white/75">
+              {telemetryOnly && <p className="mt-3 text-xs font-bold text-[#46545d]">
                 {!measurementAt ? t("awaitingReading") : t("lastMeasurement", { time: dateTime.format(new Date(measurementAt)) })}
                 {measurementAt && !fresh ? ` · ${t("readingStale")}` : ""}
               </p>}
             </div>
           </div>
-          <div className="flex flex-col items-center">
-            <div className={`power-gauge ${device.state?.relayState ? "" : "is-off"}`}>
-              <svg viewBox="0 0 260 160" aria-hidden="true">
-                <defs>
-                  <linearGradient id="powerGaugeGradient" x1="0" y1="1" x2="1" y2="0">
-                    <stop offset="0" stopColor="#a0d4e5" />
-                    <stop offset="1" stopColor="#ffe080" />
-                  </linearGradient>
-                </defs>
-                <path className="power-gauge-track" d="M 25 140 A 105 105 0 0 1 235 140" />
-                <path className="power-gauge-fill" d="M 25 140 A 105 105 0 0 1 235 140" pathLength={100}
-                  style={{ strokeDasharray: 100, strokeDashoffset: 100 - Math.min(100, (powerW ?? 0) / (Math.max(1, device.ratedCurrentA) * (device.state?.voltageV || 230)) * 100) }} />
-              </svg>
-              <div className="text-center">
-                <p className="power-gauge-caption">{t("power")}</p>
-                <p className="power-gauge-value">{powerW == null ? "—" : number.format(powerW)}<small>W</small></p>
-              </div>
+          <div className="min-w-0">
+            <div className="device-power-summary">
+              <p>{t("power")}</p>
+              <strong>{powerW == null ? "—" : number.format(powerW)} <small>W</small></strong>
             </div>
-            <div className="mt-7 w-full max-w-sm">
+            <div className="mt-4">
               <PowerToggle
                 appearance="buttons"
                 deviceId={device.id}
@@ -341,7 +322,7 @@ export function DeviceDetail({ deviceId }: { deviceId: string }) {
                 unavailableReason={relayDisabled ? t("relayPendingBenchTest") : !online ? d("relayOffline") : undefined}
                 onConfirmed={refreshDevice}
               />
-              {device.relayPilotEnabled ? <p className="mt-2 text-center text-xs text-white/80">{t("relayGpioPilot")}</p> : null}
+              {device.relayPilotEnabled ? <p className="mt-2 text-center text-xs text-[#46545d]">{t("relayGpioPilot")}</p> : null}
             </div>
           </div>
         </div>
@@ -362,37 +343,25 @@ export function DeviceDetail({ deviceId }: { deviceId: string }) {
         />
       </div>}
 
-      <section className="stagger-in mt-6 grid grid-cols-2 gap-3 lg:grid-cols-4">
-        {metrics.map(({ label, value, unit, icon: Icon, tone, note }) => (
-          <article
-            key={label}
-            className="panel p-4 md:flex md:items-center md:gap-4 md:p-5"
-          >
-            <span
-              className={`grid size-10 place-items-center rounded-2xl ${tone}`}
-            >
-              <Icon size={19} />
-            </span>
-            <div className="mt-3 md:mt-0">
-              <p className="text-xs font-bold text-[#748078]">{label}</p>
-              <p className="metric-number mt-1 text-xl font-black">
-                {value == null ? "—" : (unit === "Hz" || unit === "var" ? frequencyNumber : number).format(value)}{" "}
-                <span className="text-xs font-semibold text-[#6e796f]">
-                  {unit}
-                </span>
-              </p>
-              {note && <p className="mt-1 text-xs font-semibold text-[#748078]">{note}</p>}
-            </div>
-          </article>
+      <dl className="device-meter mt-6 grid grid-cols-2 overflow-hidden rounded-2xl border border-(--ui-line) bg-(--ui-line) gap-px lg:grid-cols-3">
+        {metrics.map(({ label, value, unit, note }) => (
+          <div key={label} className="min-w-0 bg-(--ui-surface) px-4 py-3 sm:px-5 sm:py-4">
+            <dt className="text-sm font-medium text-(--ui-muted)">{label}</dt>
+            <dd className="mt-1 break-words text-xl font-semibold text-(--ui-navy) tabular-nums">
+              {value == null || !Number.isFinite(value) ? "—" : (unit === "Hz" || unit === "var" ? frequencyNumber : number).format(value)}
+              {unit && <span className="ml-1 text-xs font-medium text-(--ui-muted)">{unit}</span>}
+              {note && <span className="block text-xs font-medium text-(--ui-muted)">{note}</span>}
+            </dd>
+          </div>
         ))}
-      </section>
+      </dl>
 
       <div className="mt-6 grid gap-6 lg:grid-cols-[1.2fr_.8fr]">
         <section className="panel p-5 md:p-7">
           <div className="flex items-start justify-between gap-3">
             <div>
               <h2 className="text-xl font-black">{t("energyHistory")}</h2>
-              <p className="mt-1 text-xs text-[#748078]">
+              <p className="mt-1 text-xs text-[#46545d]">
                 {t("sevenDayTotal")}: {number.format(energy?.energyKwh ?? 0)}{" "}
                 kWh
               </p>
@@ -414,7 +383,7 @@ export function DeviceDetail({ deviceId }: { deviceId: string }) {
             {chartData.length ? (
               <EnergyChart data={chartData} />
             ) : (
-              <div className="flex h-64 items-center justify-center text-center text-sm font-semibold text-[#778179]">
+              <div className="flex h-64 items-center justify-center text-center text-sm font-semibold text-[#46545d]">
                 {t("noEnergy")}
               </div>
             )}
@@ -434,7 +403,7 @@ export function DeviceDetail({ deviceId }: { deviceId: string }) {
               </span>
               <div>
                 <h2 className="font-black">{t("nextSchedule")}</h2>
-                <p className="mt-1 text-xs text-[#748078]">
+                <p className="mt-1 text-xs text-[#46545d]">
                   {t("scheduleCount", { count: schedules.length })}
                 </p>
               </div>
@@ -448,7 +417,7 @@ export function DeviceDetail({ deviceId }: { deviceId: string }) {
                 </p>
               </div>
             ) : (
-              <p className="mt-4 text-sm text-[#748078]">{t("noSchedule")}</p>
+              <p className="mt-4 text-sm text-[#46545d]">{t("noSchedule")}</p>
             )}
             <Link
               href="/schedules"

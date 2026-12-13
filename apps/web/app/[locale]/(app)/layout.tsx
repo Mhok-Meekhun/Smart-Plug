@@ -1,3 +1,5 @@
+import "./assistant/assistant.css";
+import "./assistant/dock.css";
 import { AppShell } from "../../../components/app-shell";
 import { redirect } from "../../../i18n/navigation";
 import { createClient } from "../../../lib/supabase/server";

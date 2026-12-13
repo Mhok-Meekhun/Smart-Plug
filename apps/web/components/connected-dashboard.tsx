@@ -5,22 +5,20 @@ import {
   ArrowUpRight,
   House,
   CalendarClock,
-  CircleDollarSign,
   LoaderCircle,
-  PlugZap,
   ShieldAlert,
-  Wifi,
-  Zap,
+  X,
 } from "lucide-react";
 import { useLocale, useTranslations } from "next-intl";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "../i18n/navigation";
 import { apiRequest } from "../lib/api-client";
 import { createClient } from "../lib/supabase/client";
 import { EnergyChart } from "./energy-chart";
 import { PowerToggle } from "./power-toggle";
-import { ApplianceIcon } from "./appliance-icon";
+import { ApplianceLineIcon } from "./appliance-icon";
 import { HomeFloorPlan } from "./home-floor-plan";
+import { sampleDeviceAnchors } from "./sample-home-plan";
 import { roomName, type RoomSummary } from "../lib/rooms";
 
 type Home = { id: string; name: string; currency: string };
@@ -57,6 +55,7 @@ type EnergyResponse = {
 
 export function ConnectedDashboard({ demo }: { demo: boolean }) {
   const t = useTranslations("Dashboard");
+  const assistant = useTranslations("Assistant");
   const d = useTranslations("Device");
   const detailText = useTranslations("DeviceDetail");
   const locale = useLocale();
@@ -69,6 +68,39 @@ export function ConnectedDashboard({ demo }: { demo: boolean }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
   const [updatedAt, setUpdatedAt] = useState<Date>();
+  const [selectedDeviceId, setSelectedDeviceId] = useState<string>();
+  const [useDeviceSheet, setUseDeviceSheet] = useState(false);
+  const deviceDialog = useRef<HTMLDialogElement>(null);
+  const selectedHeading = useRef<HTMLHeadingElement>(null);
+  const deviceTrigger = useRef<HTMLButtonElement>(null);
+  const selectedDevice = devices.find((device) => device.id === selectedDeviceId);
+  const currentDeviceId = selectedDevice?.id;
+  const otherDevices = devices.filter((device) => device.id !== currentDeviceId);
+
+  useEffect(() => {
+    const stackedWorkspace = window.matchMedia("(max-width: 1023px)");
+    const update = () => setUseDeviceSheet(stackedWorkspace.matches);
+    update();
+    stackedWorkspace.addEventListener("change", update);
+    return () => stackedWorkspace.removeEventListener("change", update);
+  }, []);
+
+  useEffect(() => {
+    if (!currentDeviceId) return;
+    const dialog = deviceDialog.current;
+    const heading = selectedHeading.current;
+    if (dialog && !dialog.open) {
+      const plan = deviceTrigger.current?.closest(".sample-plan");
+      const planContext = window.innerHeight >= 680 ? plan?.closest(".dashboard-floor") : plan;
+      planContext?.scrollIntoView({ behavior: "instant", block: "start" });
+      dialog.showModal();
+    }
+    heading?.focus({ preventScroll: true });
+    if (!dialog) {
+      heading?.closest("section")?.scrollIntoView({ behavior: "instant", block: "nearest" });
+    }
+  }, [currentDeviceId, useDeviceSheet]);
+
   const number = useMemo(
     () => new Intl.NumberFormat(locale, { maximumFractionDigits: 2 }),
     [locale],
@@ -216,243 +248,279 @@ export function ConnectedDashboard({ demo }: { demo: boolean }) {
       String(left.nextRunAt).localeCompare(String(right.nextRunAt)),
     )[0];
 
+  function selectDevice(id: string, trigger: HTMLButtonElement) {
+    deviceTrigger.current = trigger;
+    if (id === currentDeviceId) {
+      selectedHeading.current?.focus();
+    } else {
+      setSelectedDeviceId(id);
+    }
+  }
+
+  function closeSelectedDevice() {
+    deviceDialog.current?.close();
+    setSelectedDeviceId(undefined);
+    deviceTrigger.current?.focus({ preventScroll: true });
+    deviceTrigger.current?.scrollIntoView({ behavior: "instant", block: "nearest" });
+  }
+
+  function renderDevicePower(device: Device) {
+    if (device.type === "TELEMETRY_SMART_PLUG") {
+      return <span className="dashboard-monitor">{detailText("telemetryOnly")}</span>;
+    }
+    return (
+      <PowerToggle
+        key={device.id}
+        deviceId={device.id}
+        label={t("devicePower", { name: device.name })}
+        initialState={device.state?.relayState ?? false}
+        demo={demo}
+        unavailable={demo && device.state?.connectionStatus !== "ONLINE"}
+        onConfirmed={() => void load(true)}
+      />
+    );
+  }
+
+  const metrics = [
+    { label: t("livePower"), value: number.format(totalPower), unit: "W" },
+    { label: t("online"), value: `${onlineCount} / ${devices.length}`, unit: "" },
+    { label: t("todayEnergy"), value: number.format(todayEnergy), unit: "kWh" },
+    {
+      label: t("estimatedCost"),
+      value: todayCost == null ? "—" : number.format(todayCost),
+      unit: energy?.currency ?? activeHome?.currency ?? "THB",
+    },
+  ];
+
   if (loading)
     return (
-      <main className="mx-auto flex min-h-[70vh] max-w-[92rem] items-center justify-center px-5">
-        <LoaderCircle className="animate-spin text-[#239443]" size={28} />
-        <span className="ml-3 font-bold text-[#637067]">{t("loading")}</span>
+      <main className="dashboard-main dashboard-state">
+        <p role="status">
+          <LoaderCircle className="animate-spin" size={24} aria-hidden="true" />
+          {t("loading")}
+        </p>
       </main>
     );
   if (error && !updatedAt)
     return (
-      <main className="mx-auto flex min-h-[70vh] max-w-3xl flex-col items-center justify-center px-5 text-center">
-        <ShieldAlert className="text-red-500" size={38} />
-        <h1 className="mt-4 text-xl font-black">{t("loadFailed")}</h1>
-        <button
-          onClick={() => void load()}
-          className="mt-5 rounded-2xl bg-[#285b70] px-5 py-3 font-bold text-white"
-        >
+      <main className="dashboard-main dashboard-state">
+        <ShieldAlert size={32} aria-hidden="true" />
+        <h1>{t("loadFailed")}</h1>
+        <button onClick={() => void load()} className="dashboard-action">
           {t("retry")}
         </button>
       </main>
     );
 
+  const sampleLayout = demo && homeId === "demo-home";
+  const selectionPanel = (
+    <section
+      id="dashboard-selected-device"
+      className="dashboard-selected-device"
+      aria-label={t("selectedDevice")}
+      onKeyDown={(event) => {
+        if (useDeviceSheet || !selectedDevice || event.key !== "Escape") return;
+        event.preventDefault();
+        closeSelectedDevice();
+      }}
+    >
+      {selectedDevice ? (
+        <>
+          <div className="dashboard-selected-heading">
+            <span className="dashboard-selected-icon">
+              <ApplianceLineIcon
+                name={selectedDevice.name}
+                icon={sampleLayout ? sampleDeviceAnchors[selectedDevice.id]?.icon : undefined}
+                size={24}
+              />
+            </span>
+            <div className="min-w-0 flex-1">
+              <h2 id="dashboard-selected-name" tabIndex={-1} ref={selectedHeading}>
+                {selectedDevice.name}
+              </h2>
+              <p>{selectedDevice.room ? roomName(selectedDevice.room, locale) : detailText("noRoom")}</p>
+            </div>
+            <button
+              type="button"
+              className="dashboard-dismiss-device"
+              aria-label={t("closeDeviceDetails")}
+              onClick={closeSelectedDevice}
+            >
+              <X size={17} aria-hidden="true" />
+            </button>
+          </div>
+          <dl className="dashboard-selected-readings">
+            <div className="dashboard-selected-power">
+              <dt>{detailText("power")}</dt>
+              <dd>{selectedDevice.state?.powerW == null ? "—" : `${number.format(selectedDevice.state.powerW)} W`}</dd>
+            </div>
+            <div>
+              <dt>{t("connectionStatus")}</dt>
+              <dd>{d(selectedDevice.state?.connectionStatus === "ONLINE" ? "online" : "offline")}</dd>
+            </div>
+          </dl>
+          <div className="dashboard-selected-actions">
+            <Link href={`/devices/${selectedDevice.id}`} className="dashboard-link">
+              {t("openDeviceDetails")} <ArrowUpRight size={16} aria-hidden="true" />
+            </Link>
+            {renderDevicePower(selectedDevice)}
+          </div>
+        </>
+      ) : <p className="dashboard-selection-hint">{t("pickDevice")}</p>}
+    </section>
+  );
+
   return (
-    <main className="dashboard-main mx-auto max-w-[92rem] px-5 py-7 md:px-8 lg:px-10 lg:py-10">
-      {error ? (
-        <div
-          role="alert"
-          className="mb-5 flex items-center justify-between rounded-2xl border border-red-200 bg-red-50 p-4 text-sm font-bold text-red-700"
-        >
-          <span>{t("refreshFailed")}</span>
-          <button onClick={() => void load(true)} className="underline">
-            {t("retry")}
-          </button>
-        </div>
-      ) : null}
-      <header className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <p className="flex items-center gap-2 text-sm font-bold text-[#315f72]">
-            <House size={17} aria-hidden="true" />
-            {homes.length > 1 ? (
-              <select aria-label={locale === "th" ? "เลือกบ้าน" : "Select home"} value={homeId} onChange={(event) => setSelectedHomeId(event.target.value)} className="rounded-lg border border-[#c9dce5] bg-white px-2 py-1">
+    <main className="dashboard-main">
+      <div className="dashboard-overview">
+        <header className="dashboard-intro">
+          <div>
+            <h1>{t("overview")}</h1>
+            {homes.length === 1 && <p><House size={16} aria-hidden="true" />{activeHome?.name}</p>}
+          </div>
+          <Link href="/assistant" className="dashboard-link">
+            {assistant("entry")} <ArrowUpRight size={16} aria-hidden="true" />
+          </Link>
+          {homes.length > 1 && (
+            <div className="dashboard-home-filter">
+              <label htmlFor="dashboard-home">{t("selectHome")}</label>
+              <select id="dashboard-home" value={homeId} onChange={(event) => {
+                setSelectedDeviceId(undefined);
+                setSelectedHomeId(event.target.value);
+              }}>
                 {homes.map((home) => <option value={home.id} key={home.id}>{home.name}</option>)}
               </select>
-            ) : activeHome?.name ?? t("eyebrow")}
-          </p>
-          <h1 className="mt-2 text-3xl font-black tracking-tight md:text-4xl">
-            {locale === "th" ? "ภาพรวมบ้าน" : "Home overview"}
-          </h1>
-        </div>
-        <div className="panel min-w-36 px-4 py-3">
-          <p className="flex items-center gap-2 text-xs font-bold text-[#315f72]"><Zap size={16} aria-hidden="true" />{t("livePower")}</p>
-          <p className="metric-number mt-1 text-2xl font-black">{number.format(totalPower)} <small className="text-sm">W</small></p>
-        </div>
-      </header>
-      <HomeFloorPlan rooms={rooms} devices={devices} locale={locale} />
-      {updatedAt && <p className="mt-2 text-xs text-[#5d6b71]">{t("updatedAt", { value: dateTime.format(updatedAt) })}</p>}
-      <nav className="ruan-shortcuts mt-6" aria-label={locale === "th" ? "ทางลัด" : "Shortcuts"}>
-        {([
-          ["/devices", PlugZap, "อุปกรณ์และการควบคุม", "Devices & controls"],
-          ["/energy", CircleDollarSign, "พลังงานและค่าไฟ", "Energy & costs"],
-          ["/home/rooms", House, "บ้านและห้อง", "Home & rooms"],
-          ["/schedules", CalendarClock, "ตารางเวลา", "Schedules"],
-        ] as const).map(([href, Icon, th, en]) => {
-          return (
-            <Link key={href} href={href} className="panel">
-              <Icon size={20} aria-hidden="true" />
-              <span>{locale === "th" ? th : en}</span>
-              <ArrowUpRight size={16} aria-hidden="true" />
-            </Link>
-          );
-        })}
-      </nav>
-      <section className="dashboard-metrics stagger-in mt-6 grid gap-4 sm:grid-cols-3">
-        {[
-          {
-            label: t("online"),
-            value: `${onlineCount} / ${devices.length}`,
-            unit: "",
-            icon: Wifi,
-            color: "text-[#245b70] bg-[#e2f0f5]",
-          },
-          {
-            label: t("todayEnergy"),
-            value: number.format(todayEnergy),
-            unit: "kWh",
-            icon: Activity,
-            color: "text-[#2678b9] bg-[#eaf4fb]",
-          },
-          {
-            label: t("estimatedCost"),
-            value: todayCost == null ? "—" : number.format(todayCost),
-            unit: energy?.currency ?? homes[0]?.currency ?? "THB",
-            icon: CircleDollarSign,
-            color: "text-[#a96b0a] bg-[#fff5df]",
-          },
-        ].map(({ label, value, unit, icon: Icon, color }) => (
-          <article
-            key={label}
-            className="panel flex items-center gap-4 p-5 md:p-6"
-          >
-            <span
-              className={`grid size-12 shrink-0 place-items-center rounded-2xl ${color}`}
-            >
-              <Icon size={22} />
-            </span>
-            <div>
-              <p className="text-xs font-semibold text-[#748078]">{label}</p>
-              <p className="metric-number mt-1 text-2xl font-black">
-                {value}{" "}
-                <span className="text-sm font-semibold text-[#6e796f]">
-                  {unit}
-                </span>
-              </p>
             </div>
-          </article>
-        ))}
-      </section>
+          )}
+        </header>
+        <section className="dashboard-summary" aria-labelledby="dashboard-summary-title">
+          <h2 id="dashboard-summary-title" className="sr-only">{t("summary")}</h2>
+          <dl>
+            {metrics.map(({ label, value, unit }) => (
+              <div key={label} className="dashboard-metric">
+                <dt>{label}</dt>
+                <dd>{value}{unit && <span>{unit}</span>}</dd>
+              </div>
+            ))}
+          </dl>
+          {updatedAt && <time className="dashboard-updated" dateTime={updatedAt.toISOString()}>
+            {t("updatedAt", { value: dateTime.format(updatedAt) })}
+          </time>}
+        </section>
+      </div>
+      {error && (
+        <div role="alert" className="dashboard-alert">
+          <span>{t("refreshFailed")}</span>
+          <button onClick={() => void load(true)} className="underline">{t("retry")}</button>
+        </div>
+      )}
 
-      <div className="dashboard-content stagger-in mt-6 grid gap-6 xl:grid-cols-[1.18fr_.82fr]">
-        <section className="panel p-5 md:p-7">
-          <div className="flex items-center justify-between">
-            <div>
-              <h2 className="text-xl font-black">{t("devices")}</h2>
-              <p className="mt-1 text-xs text-[#778279]">
-                {onlineCount} {d("online")} · {devices.length - onlineCount}{" "}
-                {d("offline")}
-              </p>
-            </div>
-            <Link
-              href="/devices"
-              className="rounded-full bg-[#e6f2f6] px-4 py-2 text-xs font-bold text-[#1a7f38]"
-            >
-              {t("viewAll")}
-            </Link>
-          </div>
-          <div className="stagger-in mt-5 grid gap-3 sm:grid-cols-2">
-            {devices.length === 0 ? (
-              <div className="col-span-full rounded-3xl border border-dashed border-[#bdd7c2] bg-[#f1f8f2] p-8 text-center">
-                <p className="text-sm font-semibold text-[#477552]">
-                  {t("empty")}
-                </p>
-                <Link
-                  href="/devices/add"
-                  className="mt-4 inline-block rounded-xl bg-white px-4 py-2 text-xs font-bold text-[#315f72]"
-                >
-                  {t("addDevice")}
+      <div className="dashboard-workspace">
+        <HomeFloorPlan
+          rooms={rooms}
+          devices={devices}
+          locale={locale}
+          sampleLayout={sampleLayout}
+          selectedDeviceId={currentDeviceId}
+          onSelectDevice={selectDevice}
+        />
+
+        <div className="dashboard-device-column">
+          {devices.length > 0 && (useDeviceSheet ? (
+            selectedDevice ? (
+              <dialog
+                ref={deviceDialog}
+                className="dashboard-device-sheet"
+                aria-labelledby="dashboard-selected-name"
+                onCancel={(event) => {
+                  event.preventDefault();
+                  closeSelectedDevice();
+                }}
+              >
+                {selectionPanel}
+              </dialog>
+            ) : <div id="dashboard-selected-device" hidden />
+          ) : selectionPanel)}
+
+          {(!selectedDevice || otherDevices.length > 0) && (
+            <section className="dashboard-device-panel" aria-labelledby="dashboard-devices-title">
+              <div className="dashboard-card-heading">
+                <h2 id="dashboard-devices-title">{t(selectedDevice ? "otherDevices" : "devices")}</h2>
+                <Link href="/devices" className="dashboard-link">
+                  {t("viewAll")} <ArrowUpRight size={16} aria-hidden="true" />
                 </Link>
               </div>
-            ) : (
-              devices.map((device) => {
-                const online = device.state?.connectionStatus === "ONLINE";
-                return (
-                  <article
-                    key={device.id}
-                    className="device-card flex min-h-32 items-center gap-4 p-4"
-                  >
-                    <span className={`device-icon ${online ? "" : "is-off"}`}>
-                      <ApplianceIcon name={device.name} />
-                    </span>
-                    <div className="min-w-0 flex-1">
-                      <Link
-                        href={`/devices/${device.id}`}
-                        className="truncate font-bold hover:text-[#315f72]"
-                      >
-                        {device.name}
-                      </Link>
-                      <p className="mt-1 truncate text-xs text-[#7b857d]">
-                        {device.room ? roomName(device.room, locale) : "—"}
-                      </p>
-                      <div className="mt-3 flex items-center gap-2">
-                        <span className={`status-dot ${online ? "is-online" : ""}`} />
-                        <span
-                          className={`text-xs font-semibold ${online ? "text-[#258b41]" : "text-[#89928b]"}`}
-                        >
-                          {online ? d("online") : d("offline")}
+              {devices.length === 0 ? (
+                <div className="dashboard-empty">
+                  <p>{t("empty")}</p>
+                  <Link href="/devices/add" className="dashboard-action">{t("addDevice")}</Link>
+                </div>
+              ) : (
+                <ul className="dashboard-device-list">
+                  {otherDevices.map((device) => {
+                    const online = device.state?.connectionStatus === "ONLINE";
+                    const powerW = device.state?.powerW;
+                    return (
+                      <li key={device.id} className="dashboard-device-row">
+                        <span className="dashboard-device-icon">
+                          <ApplianceLineIcon
+                            name={device.name}
+                            icon={sampleLayout ? sampleDeviceAnchors[device.id]?.icon : undefined}
+                          />
                         </span>
-                        <span className="ml-auto text-sm font-black tabular-nums">
-                          {device.state?.powerW == null ? "—" : `${number.format(device.state.powerW)} W`}
-                        </span>
-                      </div>
-                    </div>
-                    {device.type === "TELEMETRY_SMART_PLUG" ? (
-                      <span className="text-xs font-bold text-[#315f72]">{detailText("telemetryOnly")}</span>
-                    ) : <PowerToggle
-                      deviceId={device.id}
-                      initialState={device.state?.relayState ?? false}
-                      demo={demo}
-                      unavailable={demo && !online}
-                      onConfirmed={() => void load(true)}
-                    />}
-                  </article>
-                );
-              })
-            )}
-          </div>
-        </section>
+                        <div className="dashboard-device-info">
+                          <Link href={`/devices/${device.id}`} className="dashboard-device-link">{device.name}</Link>
+                          {(device.room || !online || powerW != null) && (
+                            <p className="dashboard-device-meta">
+                              {device.room && <span>{roomName(device.room, locale)}</span>}
+                              {!online && <span className="dashboard-device-offline">{d("offline")}</span>}
+                              {powerW != null && <span>{number.format(powerW)} W</span>}
+                            </p>
+                          )}
+                        </div>
+                        {renderDevicePower(device)}
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </section>
+          )}
+        </div>
 
-        <section className="panel p-5 md:p-7">
-          <div className="flex items-start justify-between gap-3">
+        <section className="dashboard-card dashboard-energy" aria-labelledby="dashboard-energy-title">
+          <div className="dashboard-card-heading">
             <div>
-              <h2 className="text-xl font-black">{t("lastSevenDays")}</h2>
-              <p className="mt-1 text-xs text-[#778279]">
-                {t("weeklyAverage")}: {number.format(weeklyAverage)} kWh
-              </p>
+              <h2 id="dashboard-energy-title">{t("lastSevenDays")}</h2>
+              <p>{t("weeklyAverage")}: {number.format(weeklyAverage)} kWh</p>
             </div>
-            {topDevice ? (
-              <div className="rounded-2xl bg-[#e9f7ec] px-3 py-2 text-right">
-                <span className="block text-[.65rem] text-[#4f735a]">
-                  {t("topConsumer")}
-                </span>
-                <strong className="block max-w-32 truncate text-sm text-[#188039]">
-                  {topDevice.name}
-                </strong>
-              </div>
-            ) : null}
+            <Link href="/energy" className="dashboard-link">
+              {t("energyDetails")} <ArrowUpRight size={16} aria-hidden="true" />
+            </Link>
           </div>
-          <div className="mt-4">
+          <div className="dashboard-chart">
             {chartData.length ? (
               <EnergyChart data={chartData} />
             ) : (
-              <div className="flex h-64 items-center justify-center text-center text-sm font-semibold text-[#778179]">
-                {t("noEnergy")}
-              </div>
+              <p className="dashboard-empty">{t("noEnergy")}</p>
             )}
           </div>
-          <div className="mt-3 flex items-center gap-3 rounded-2xl bg-[#f4f7f4] p-4">
-            <span className="grid size-10 place-items-center rounded-xl bg-white text-[#218e40]">
-              <CalendarClock size={19} />
-            </span>
+          <dl className="dashboard-notes">
+            {topDevice && (
+              <div>
+                <dt><Activity size={17} aria-hidden="true" />{t("topConsumer")}</dt>
+                <dd><Link href={`/devices/${topDevice.id}`} className="dashboard-device-link">{topDevice.name}</Link></dd>
+              </div>
+            )}
             <div>
-              <p className="text-xs text-[#768078]">{t("nextSchedule")}</p>
-              <p className="mt-1 text-sm font-bold">
+              <dt><CalendarClock size={17} aria-hidden="true" />{t("nextSchedule")}</dt>
+              <dd>
                 {nextSchedule?.nextRunAt
                   ? `${nextSchedule.name} · ${dateTime.format(new Date(nextSchedule.nextRunAt))}`
                   : t("noSchedule")}
-              </p>
+              </dd>
             </div>
-          </div>
+          </dl>
         </section>
       </div>
     </main>

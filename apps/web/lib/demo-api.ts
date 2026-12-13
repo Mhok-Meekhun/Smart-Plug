@@ -1,4 +1,5 @@
 import { roomCategories } from "./rooms";
+import { isClockTime, routineConflict, type RoutineStep } from "./assistant-command";
 
 type Home = { id: string; name: string; timezone: string; currency: string };
 type Room = { id: string; homeId: string; name: string; icon: string | null; sortOrder: number };
@@ -10,7 +11,7 @@ type Schedule = {
   id: string; deviceId: string; name: string; kind: "ONCE" | "REPEATING";
   desiredRelayState: boolean; timezone: string; executeAt: string | null;
   localTime: string | null; weekdays: number[]; enabled: boolean;
-  nextRunAt: string | null; lastRunAt: string | null;
+  nextRunAt: string | null; lastRunAt: string | null; routineId?: string;
   executions: { id: string; scheduledFor: string; status: "COMMAND_CREATED" | "SKIPPED"; failureMessage: null }[];
 };
 type Tariff = { id: string; homeId: string; name: string; currency: string; flatRatePerKwh: number; updatedAt: string };
@@ -158,15 +159,18 @@ function historicalUsage(data: DemoData, device: Appliance, day: string) {
 
 function deviceView(data: DemoData, device: Appliance, now: number) {
   const watts = device.online && device.relayState ? device.watts : 0;
+  const voltageV = 231.2;
+  const powerFactor = watts > 0 ? 0.95 : null;
   return {
     ...device, type: "SIMULATED_SMART_PLUG", firmwareVersion: "demo-1.0",
-    ratedCurrentA: 7.5, lifecycleStatus: "ACTIVE",
+    ratedCurrentA: 7.5, lifecycleStatus: "ACTIVE", powerFactor,
     home: data.homes.find((home) => home.id === device.homeId),
     room: data.rooms.find((room) => room.id === device.roomId) ?? null,
     state: {
       connectionStatus: device.online ? "ONLINE" : "OFFLINE",
       relayState: device.relayState, powerW: device.online ? watts : null,
-      voltageV: device.online ? 231.2 : null, currentA: device.online ? watts / 231.2 : null,
+      voltageV: device.online ? voltageV : null,
+      currentA: device.online ? (powerFactor == null ? 0 : watts / (voltageV * powerFactor)) : null,
       energyKwh: Array.from({ length: 31 }, (_, day) =>
         historicalUsage(data, device, dayKey(now - day * dayMs))
       ).reduce((sum, value) => sum + value, 0),
@@ -225,6 +229,19 @@ export function demoRequest(path: string, init: RequestInit) {
     };
     data.devices.push(device);
     return deviceView(data, device, now);
+  };
+  const newSchedule = (input: Pick<Schedule, "deviceId" | "name" | "kind" | "desiredRelayState"> &
+    Partial<Pick<Schedule, "executeAt" | "localTime" | "weekdays" | "routineId">>): Schedule => {
+    const schedule: Schedule = {
+      id: crypto.randomUUID(), deviceId: input.deviceId, name: String(input.name).trim(),
+      kind: input.kind, desiredRelayState: input.desiredRelayState, timezone,
+      executeAt: input.executeAt ?? null, localTime: input.localTime ?? null,
+      weekdays: input.weekdays ?? [], enabled: true, nextRunAt: null, lastRunAt: null, executions: [],
+      ...(input.routineId ? { routineId: input.routineId } : {}),
+    };
+    schedule.nextRunAt = schedule.kind === "ONCE" ? schedule.executeAt : nextOccurrence(schedule.localTime, schedule.weekdays, now);
+    if (!schedule.nextRunAt || !(Date.parse(schedule.nextRunAt) > now)) throw new Error("Invalid schedule");
+    return schedule;
   };
   let result: unknown;
 
@@ -305,16 +322,45 @@ export function demoRequest(path: string, init: RequestInit) {
       }
       break;
     case "schedules": {
-      if (method === "POST") {
+      if (id === "routine" && method === "POST") {
+        const input = body as { id?: string; homeId?: string; name?: string; date?: string; weekdays?: number[]; steps?: RoutineStep[] } | null;
+        if (!input) throw new Error("Invalid routine");
+        const { id: routineId, homeId, name, steps, weekdays, date } = input;
+        if (typeof routineId !== "string" || !routineId.trim() || typeof name !== "string" || !name.trim() ||
+          !data.homes.some(home => home.id === homeId)) throw new Error("Invalid routine");
+        const prior = data.schedules.filter(schedule => schedule.routineId === routineId && findDevice(schedule.deviceId).homeId === homeId);
+        if (prior.length) {
+          result = prior;
+          break;
+        }
+        if (!Array.isArray(weekdays) || (date === undefined && !weekdays.length) ||
+          weekdays.some(day => !Number.isInteger(day) || day < 0 || day > 6) ||
+          !Array.isArray(steps) || !steps.length || steps.some(step => !step || !isClockTime(step.time) ||
+            typeof step.relayState !== "boolean" || findDevice(step.deviceId).homeId !== homeId) ||
+          routineConflict(steps)) throw new Error("Invalid routine");
+        const executionTime = (step: RoutineStep) => Date.parse(`${date}T${step.time}:00+07:00`);
+        if (date !== undefined && (typeof date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(date) ||
+          steps.some(step => !Number.isFinite(executionTime(step)) || executionTime(step) <= now ||
+            dayKey(executionTime(step)) !== date))) throw new Error("Invalid routine");
+        const days = date === undefined ? weekdays : [new Date(dayStart(date) + bangkokOffset).getUTCDay()];
+        if (data.schedules.some(schedule => schedule.enabled && steps.some(step => step.deviceId === schedule.deviceId &&
+          (schedule.kind === "REPEATING"
+            ? schedule.weekdays.some(day => days.includes(day)) && step.time === schedule.localTime?.slice(0, 5)
+            : date !== undefined && Date.parse(schedule.executeAt ?? "") === executionTime(step))))) {
+          throw new Error("Routine schedule conflict");
+        }
+        const schedules = steps.map(step => newSchedule({
+          deviceId: step.deviceId, name, kind: date === undefined ? "REPEATING" : "ONCE",
+          desiredRelayState: step.relayState, routineId,
+          ...(date === undefined
+            ? { localTime: step.time, weekdays: [...new Set(weekdays)] }
+            : { executeAt: iso(executionTime(step)), weekdays: [] }),
+        }));
+        data.schedules.unshift(...schedules);
+        result = schedules;
+      } else if (method === "POST") {
         findDevice(body.deviceId);
-        const schedule: Schedule = {
-          id: crypto.randomUUID(), deviceId: body.deviceId, name: String(body.name).trim(),
-          kind: body.kind, desiredRelayState: body.desiredRelayState, timezone,
-          executeAt: body.executeAt ?? null, localTime: body.localTime ?? null,
-          weekdays: body.weekdays ?? [], enabled: true, nextRunAt: null, lastRunAt: null, executions: [],
-        };
-        schedule.nextRunAt = schedule.kind === "ONCE" ? schedule.executeAt : nextOccurrence(schedule.localTime, schedule.weekdays, now);
-        if (!schedule.nextRunAt || !(Date.parse(schedule.nextRunAt) > now)) throw new Error("Invalid schedule");
+        const schedule = newSchedule(body);
         data.schedules.unshift(schedule);
         result = { ...schedule, device: findDevice(schedule.deviceId) };
       } else if (id && method === "PATCH") {

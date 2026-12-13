@@ -1,0 +1,506 @@
+@font-face {
+  font-family: "Google Sans";
+  src: url("/fonts/google-sans/GoogleSans-thai.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 400 700;
+  font-display: swap;
+  unicode-range: U+02D7, U+0303, U+0331, U+0E01-0E5B, U+200C-200D, U+25CC;
+}
+
+@font-face {
+  font-family: "Google Sans";
+  src: url("/fonts/google-sans/GoogleSans-latin.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 400 700;
+  font-display: swap;
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC,
+    U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+@font-face {
+  font-family: 'Anuphan';
+  font-style: normal;
+  font-weight: 100 700;
+  font-display: swap;
+  src: url(/fonts/anuphan/anuphan-thai.woff2) format('woff2');
+  unicode-range: U+02D7, U+0303, U+0331, U+0E01-0E5B, U+200C-200D, U+25CC;
+}
+
+@font-face {
+  font-family: 'Anuphan';
+  font-style: normal;
+  font-weight: 100 700;
+  font-display: swap;
+  src: url(/fonts/anuphan/anuphan-latin.woff2) format('woff2');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+:root {
+  --ui-ink: #18242b;
+  --ui-muted: #46545d;
+  --ui-line: #dce2e5;
+  --ui-surface: #fff;
+  --ui-canvas: #f0f2f3;
+  --ui-navy: #0e3545;
+}
+
+body {
+  background: var(--ui-canvas);
+  color: var(--ui-ink);
+  font-family: "Google Sans", Anuphan, Thonburi, sans-serif;
+}
+
+.app-shell :is(button, input, select) {
+  font-family: inherit;
+}
+
+/* Keep native selection with consistent spacing around the disclosure arrow. */
+@media (forced-colors: none) {
+  .app-shell select:not([multiple], [size]) {
+    appearance: none;
+    padding-inline-end: 2.5rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none'%3E%3Cpath d='m4.5 6.5 3.5 3.5 3.5-3.5' stroke='%2346545d' stroke-width='1.35' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+    background-position: right .75rem center;
+    background-repeat: no-repeat;
+    background-size: 1rem;
+  }
+}
+
+:is(.app-shell, .auth-layout) :focus-visible {
+  outline: 2px solid var(--ui-navy);
+  outline-offset: 3px;
+}
+
+.app-shell .workspace-sidebar,
+.app-shell .workspace-header,
+.app-shell .mobile-nav {
+  border-color: var(--ui-line);
+  background: var(--ui-surface);
+  box-shadow: none;
+}
+
+.app-shell .workspace-header {
+  min-height: 4.25rem;
+}
+
+.app-shell .workspace-actions {
+  margin-inline-start: auto;
+}
+
+.app-shell .workspace-nav {
+  gap: .25rem;
+  margin-top: 2rem;
+}
+
+.app-shell .nav-item {
+  border-radius: .55rem;
+  color: var(--ui-muted);
+}
+
+.app-shell .nav-item:is(.is-active, :hover) {
+  background: #eaf0f6;
+  color: var(--ui-navy);
+  transform: none;
+}
+
+.app-shell .nav-item.is-active::before {
+  background: var(--ui-navy);
+}
+
+.app-shell .page-enter {
+  animation: none;
+}
+
+.app-shell .header-add,
+.dashboard-main .dashboard-action {
+  border: 1px solid transparent;
+  border-radius: .55rem;
+  background: var(--ui-navy);
+  color: #fff;
+}
+
+.app-shell .header-add:hover,
+.dashboard-main .dashboard-action:hover {
+  background: #092a38;
+  box-shadow: none;
+  transform: none;
+}
+
+.language-switcher {
+  border-color: var(--ui-line);
+  border-radius: .55rem;
+  color: var(--ui-navy);
+  box-shadow: none;
+}
+
+.app-shell .ruan-demo-notice {
+  flex-wrap: wrap;
+  gap: .15rem .65rem;
+  border-bottom: 1px solid var(--ui-line);
+  background: #edf1f4;
+  color: #334761;
+}
+
+@media (min-width: 640px) {
+  .app-shell .workspace-demo {
+    display: inline-flex;
+    padding: .25rem .55rem;
+    border: 1px solid var(--ui-line);
+    border-radius: .45rem;
+    background: #eceeef;
+    color: var(--ui-muted);
+    font-size: .8rem;
+    font-weight: 650;
+  }
+
+  .app-shell .ruan-demo-notice {
+    display: none;
+  }
+}
+
+@media (min-width: 1024px) {
+  .app-shell {
+    --workspace-rail: 6rem;
+    --workspace-gutter: clamp(1.5rem, 3.1vw, 2.75rem);
+    grid-template-columns: var(--workspace-rail) minmax(0, 1fr);
+  }
+
+  .app-shell .workspace-sidebar {
+    align-items: stretch;
+    padding: 1.4rem .5rem;
+    background: transparent;
+  }
+
+  .app-shell .workspace-sidebar .brand-lockup {
+    justify-content: center;
+    margin: 0;
+  }
+
+  .app-shell .workspace-sidebar .ruan-logo {
+    width: 54px;
+    height: 62px;
+    border-radius: 0;
+    background: var(--ui-canvas) url("/ruan-ai-logo.png") -38.5px -90px / 250px 250px no-repeat;
+    background-blend-mode: multiply;
+  }
+
+  .app-shell .workspace-nav {
+    margin-top: 1.45rem;
+    gap: .35rem;
+  }
+
+  .app-shell .workspace-nav .nav-item {
+    justify-content: center;
+    min-height: 2.75rem;
+    padding: .4rem .15rem;
+    border-radius: .875rem;
+    text-align: center;
+    font-weight: 550;
+  }
+
+  .app-shell .workspace-nav .nav-item svg,
+  .app-shell .workspace-nav .nav-item::before {
+    display: none;
+  }
+
+  .app-shell .workspace-nav .nav-item.is-active {
+    background: white;
+    box-shadow: 0 1px 2px #29373d0c, 0 8px 22px #29373d10;
+    font-weight: 650;
+  }
+
+  .app-shell .workspace-frame {
+    min-height: calc(100dvh - 1.5rem);
+    margin: .75rem .75rem .75rem 0;
+    border-radius: 1.75rem;
+    overflow: clip;
+    background: linear-gradient(155deg, #f6f7f8, #fff 40%);
+  }
+
+  .app-shell .workspace-header {
+    position: static;
+    padding-inline: var(--workspace-gutter);
+    border: 0;
+    background: transparent;
+    backdrop-filter: none;
+  }
+
+  .app-shell .header-add,
+  .language-switcher {
+    border-radius: 999px;
+  }
+}
+
+
+.app-shell :is(.panel, .device-card) {
+  border-color: var(--ui-line);
+  border-radius: .875rem;
+  background: var(--ui-surface);
+  box-shadow: none;
+  transform: none;
+}
+
+.app-shell :is(.panel, .device-card):hover {
+  border-color: var(--ui-line);
+  box-shadow: none;
+  transform: none;
+}
+
+.app-shell .ruan-action,
+.app-shell .ruan-filters button[aria-pressed="true"] {
+  background: var(--ui-navy);
+  color: #fff;
+}
+
+.app-shell :is(input:not([type="radio"], [type="checkbox"]), select):focus-visible {
+  border-color: var(--ui-navy);
+  box-shadow: 0 0 0 2px var(--ui-navy);
+  outline: none;
+}
+
+.settings-nav {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: .5rem;
+  margin-bottom: 1.5rem;
+}
+
+.settings-nav a {
+  display: flex;
+  min-height: 2.75rem;
+  align-items: center;
+  justify-content: center;
+  gap: .45rem;
+  padding: .45rem .65rem;
+  border: 1px solid var(--ui-line);
+  border-radius: .65rem;
+  background: var(--ui-surface);
+  color: var(--ui-muted);
+  font-size: .875rem;
+  font-weight: 600;
+}
+
+.settings-nav svg { flex: none; }
+
+.settings-nav :is(a:hover, a[aria-current="page"]) {
+  color: var(--ui-navy);
+  background: #eaf0f3;
+}
+
+@media (min-width: 640px) {
+  .settings-nav {
+    display: flex;
+    flex-wrap: wrap;
+  }
+
+  .settings-nav a { padding-inline: .9rem; }
+}
+
+.device-directory-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  grid-template-areas: "identity identity control" "status power control";
+  align-items: center;
+  gap: .35rem .8rem;
+  padding: .9rem clamp(.85rem, 2vw, 1.35rem);
+}
+
+.device-directory-row + .device-directory-row {
+  border-top: 1px solid var(--ui-line);
+}
+
+.device-directory-identity {
+  display: flex;
+  grid-area: identity;
+  min-width: 0;
+  align-items: center;
+  gap: .55rem;
+  overflow-wrap: anywhere;
+}
+
+.device-directory-icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--ui-canvas);
+}
+
+.device-directory-name {
+  color: var(--ui-navy);
+  font-weight: 650;
+}
+
+.device-directory-name:hover { text-decoration: underline; }
+.device-directory-identity p { color: var(--ui-muted); font-size: .8rem; }
+
+.device-directory-status {
+  grid-area: status;
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+  color: var(--ui-muted);
+  font-size: .875rem;
+}
+
+.device-directory-power {
+  grid-area: power;
+  font-size: .875rem;
+  font-variant-numeric: tabular-nums;
+  text-align: end;
+}
+
+.device-directory-control {
+  grid-area: control;
+  display: flex;
+  max-width: 6rem;
+  justify-content: flex-end;
+  text-align: end;
+}
+
+.workspace-disclosure {
+  margin-top: 1rem;
+  padding-top: .75rem;
+  border-top: 1px solid var(--ui-line);
+}
+
+.workspace-disclosure summary {
+  min-height: 2.75rem;
+  padding-block: .65rem;
+  color: var(--ui-navy);
+  cursor: pointer;
+  font-weight: 650;
+}
+
+@media (min-width: 640px) {
+  .device-directory-row {
+    grid-template-columns: minmax(0, 1fr) minmax(5rem, .26fr) minmax(4.25rem, .2fr) 7rem;
+    grid-template-areas: "identity status power control";
+  }
+}
+
+.app-shell [role="switch"] {
+  --switch-track: #dce3de;
+  height: 2.75rem;
+  background: transparent;
+}
+
+.app-shell [role="switch"][aria-checked="true"] {
+  --switch-track: var(--ui-navy);
+}
+
+.app-shell [role="switch"]::before {
+  position: absolute;
+  inset: .375rem 0;
+  border-radius: 999px;
+  background: var(--switch-track);
+  content: "";
+}
+
+.app-shell [role="switch"] > span {
+  top: .625rem;
+}
+
+.app-shell [role="switch"] + span {
+  color: var(--ui-muted);
+}
+
+
+.device-power-summary {
+  color: var(--ui-navy);
+  font-variant-numeric: tabular-nums;
+}
+
+.device-power-summary p {
+  color: var(--ui-muted);
+  font-size: .875rem;
+}
+
+.device-power-summary strong {
+  display: block;
+  font-size: clamp(2rem, 4vw, 2.75rem);
+  line-height: 1.15;
+}
+
+.device-power-summary small { font-size: .45em; }
+
+.account-layout {
+  display: grid;
+  min-height: 100dvh;
+  place-items: center;
+  padding: clamp(1rem, 4vw, 3rem);
+  background: var(--ui-canvas);
+}
+
+.account-frame {
+  width: min(100%, 28rem);
+}
+
+.account-layout .ruan-logo {
+  width: 7rem;
+  flex: none;
+  border-radius: 0;
+  background-color: var(--ui-canvas);
+  background-position: -1.4rem center;
+  background-blend-mode: multiply;
+}
+
+.account-layout .auth-card {
+  border-color: var(--ui-line);
+  border-radius: 1.25rem;
+  box-shadow: 0 8px 20px #29373d0c;
+}
+
+.account-layout .auth-submit {
+  background: var(--ui-navy);
+  border-radius: .75rem;
+}
+
+.account-layout .auth-submit:hover:not(:disabled) {
+  transform: none;
+  background: #092a38;
+}
+
+.account-layout .auth-heading,
+.account-layout .auth-label,
+.account-layout .auth-link {
+  color: var(--ui-navy);
+}
+
+.account-layout .auth-field {
+  border-color: var(--ui-line);
+  background: #f6f8f9;
+}
+
+.account-layout .auth-field input:focus-visible { outline: none; }
+.account-layout .auth-field:focus-within {
+  border-color: var(--ui-navy);
+  box-shadow: 0 0 0 2px var(--ui-navy);
+}
+
+.app-shell:has(.device-directory-page, .setup-device-page) .header-add {
+  display: none;
+}
+
+.device-directory-filter {
+  display: grid;
+  width: min(100%, 19rem);
+  gap: .4rem;
+  margin-top: 1.25rem;
+  color: var(--ui-muted);
+  font-size: .875rem;
+  font-weight: 600;
+}
+
+.device-directory-filter select {
+  width: 100%;
+  min-height: 2.75rem;
+  padding-inline: .65rem;
+  border: 1px solid var(--ui-line);
+  border-radius: .65rem;
+  background: var(--ui-surface);
+  color: var(--ui-ink);
+}

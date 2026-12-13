@@ -1,14 +1,10 @@
 "use client";
 
 import {
-  Activity,
   LoaderCircle,
-  MapPin,
   PlugZap,
   Plus,
-  Wifi,
   WifiOff,
-  Zap,
 } from "lucide-react";
 import { useLocale, useTranslations } from "next-intl";
 import { useCallback, useEffect, useState } from "react";
@@ -17,7 +13,7 @@ import { apiRequest } from "../lib/api-client";
 import { demoMode } from "../lib/supabase/config";
 import { PowerToggle } from "./power-toggle";
 import { ApplianceIcon } from "./appliance-icon";
-import { roomKind, roomName, type RoomSummary } from "../lib/rooms";
+import { roomName, type RoomSummary } from "../lib/rooms";
 
 type Device = {
   id: string;
@@ -28,8 +24,6 @@ type Device = {
   state: {
     connectionStatus: "ONLINE" | "OFFLINE" | "CONNECTING" | "ERROR";
     relayState: boolean;
-    voltageV: number | null;
-    currentA: number | null;
     powerW: number | null;
   } | null;
 };
@@ -76,24 +70,17 @@ export function DeviceList({ initialRoomId = "" }: { initialRoomId?: string }) {
     }
   }
   const visibleDevices = devices.filter((device) => !room || device.roomId === room);
+  const demo = demoMode();
 
   return (
-    <main className="mx-auto max-w-6xl px-5 py-8 md:px-8 lg:px-10 lg:py-12">
+    <main className="device-directory-page mx-auto max-w-6xl px-5 py-8 md:px-8 lg:px-10 lg:py-12">
       <div className="flex flex-col gap-5 sm:flex-row sm:items-end sm:justify-between">
-        <div>
-          <p className="text-xs font-bold tracking-[.16em] text-[#376d81]">
-            {t("eyebrow")}
-          </p>
-          <h1 className="mt-3 text-3xl font-black tracking-[-.04em] md:text-5xl">
-            {t("title")}
-          </h1>
-          <p className="mt-3 max-w-2xl text-sm leading-7 text-[#5d6b71]">
-            {t("subtitle")}
-          </p>
-        </div>
+        <h1 className="text-3xl font-black tracking-[-.04em] md:text-5xl">
+          {t("title")}
+        </h1>
         <Link
           href="/devices/add"
-          className="inline-flex h-12 items-center justify-center gap-2 rounded-2xl bg-[#285b70] px-5 font-bold text-white shadow-lg shadow-green-900/15"
+          className="inline-flex h-12 items-center justify-center gap-2 rounded-2xl bg-[#0e3545] px-5 font-bold text-white shadow-lg shadow-green-900/15"
         >
           <Plus size={18} />
           {t("add")}
@@ -129,7 +116,7 @@ export function DeviceList({ initialRoomId = "" }: { initialRoomId?: string }) {
           </p>
           <Link
             href="/devices/add"
-            className="mt-5 rounded-2xl bg-[#285b70] px-5 py-3 font-bold text-white"
+            className="mt-5 rounded-2xl bg-[#0e3545] px-5 py-3 font-bold text-white"
           >
             {t("emptyAction")}
           </Link>
@@ -137,105 +124,66 @@ export function DeviceList({ initialRoomId = "" }: { initialRoomId?: string }) {
       ) : null}
 
       {!loading && !error && devices.length > 0 ? (
-        <div className="ruan-filters mt-6" aria-label={locale === "th" ? "กรองตามห้อง" : "Filter by room"}>
-          <button type="button" aria-pressed={!room} onClick={() => setRoom("")}>{locale === "th" ? "ทุกห้อง" : "All rooms"}</button>
-          {[...rooms.values()].map((item) => (
-            <button key={item.id} type="button" aria-pressed={room === item.id} onClick={() => setRoom(item.id)}>
-              {roomName(item, locale)}
-            </button>
-          ))}
-        </div>
+        <label className="device-directory-filter">
+          <span>{locale === "th" ? "ห้อง" : "Room"}</span>
+          <select value={room} onChange={(event) => setRoom(event.target.value)}>
+            <option value="">{locale === "th" ? "ทุกห้อง" : "All rooms"}</option>
+            {[...rooms.values()].map((item) => (
+              <option key={item.id} value={item.id}>{roomName(item, locale)}</option>
+            ))}
+          </select>
+        </label>
       ) : null}
 
       {!loading && !error && devices.length > 0 ? (
-        <section className="stagger-in mt-7 grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-          {visibleDevices.length === 0 && <p className="panel p-5 md:col-span-2 xl:col-span-3">
-            {locale === "th" ? "ยังไม่มีอุปกรณ์ในห้องนี้" : "No appliances in this room yet"}
-          </p>}
-          {visibleDevices.map((device) => {
-            const online = device.state?.connectionStatus === "ONLINE";
-            const simulated = device.type === "SIMULATED_SMART_PLUG";
-            return (
-              <article key={device.id} className="device-card p-5 md:p-6">
-                <div className="flex items-start gap-4">
-                  <span className={`device-icon ${online ? "" : "is-off"}`} data-room={device.room ? roomKind(device.room) : "other"}>
-                    <ApplianceIcon name={device.name} />
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <Link
-                        href={`/devices/${device.id}`}
-                        className="truncate font-black hover:text-[#315f72]"
-                      >
+        <section className="panel mt-5 overflow-hidden" aria-label={t("title")}>
+          {visibleDevices.length === 0 && (
+            <p className="p-5 text-sm text-[#46545d]">
+              {locale === "th" ? "ยังไม่มีอุปกรณ์ในห้องนี้" : "No appliances in this room yet"}
+            </p>
+          )}
+          <ul className="device-directory">
+            {visibleDevices.map((device) => {
+              const online = device.state?.connectionStatus === "ONLINE";
+              return (
+                <li key={device.id} className="device-directory-row">
+                  <div className="device-directory-identity">
+                    <span className="device-directory-icon">
+                      <ApplianceIcon name={device.name} size={42} />
+                    </span>
+                    <div className="min-w-0">
+                      <Link href={`/devices/${device.id}`} className="device-directory-name">
                         {device.name}
                       </Link>
-                      {simulated ? (
-                        <span className="rounded-full bg-[#f0ebfb] px-2 py-1 text-[.62rem] font-bold text-[#69449e]">
-                          {t("simulated")}
-                        </span>
-                      ) : null}
+                      <p>{device.room ? roomName(device.room, locale) : t("noRoom")}</p>
+                      {!demo && device.type === "SIMULATED_SMART_PLUG" && <p>{t("simulated")}</p>}
                     </div>
-                    <p className="mt-1 flex items-center gap-1 text-xs text-[#78827a]">
-                      <MapPin size={13} />
-                      {device.room ? roomName(device.room, locale) : t("noRoom")}
-                    </p>
                   </div>
-                  {device.type === "TELEMETRY_SMART_PLUG" ? (
-                    <span className="text-xs font-bold text-[#315f72]">{detailText("telemetryOnly")}</span>
-                  ) : <PowerToggle
-                    deviceId={device.id}
-                    initialState={Boolean(device.state?.relayState)}
-                    demo={demoMode()}
-                    unavailable={demoMode() && !online}
-                    onConfirmed={() => load(true)}
-                  />}
-                </div>
-                <div className="mt-5 flex items-center justify-between rounded-2xl bg-[#f6f9f6] p-3.5">
-                  <span
-                    className={`flex items-center gap-2 text-xs font-bold ${online ? "text-[#218d40]" : "text-[#7d867f]"}`}
-                  >
-                    <span className={`status-dot ${online ? "is-online" : ""}`} />
-                    {online ? <Wifi size={15} /> : <WifiOff size={15} />}{" "}
+                  <span className="device-directory-status">
+                    <span className={`status-dot ${online ? "is-online" : ""}`} aria-hidden="true" />
                     {online ? deviceText("online") : deviceText("offline")}
                   </span>
-                  <span className="metric-number flex items-center gap-1 font-black">
-                    <Zap size={15} className="text-[#e9a31b]" />
-                    {number.format(device.state?.powerW ?? 0)} W
-                  </span>
-                </div>
-                <dl className="mt-4 grid grid-cols-3 gap-2 text-center">
-                  <div className="rounded-xl border border-[#e5ebe6] p-2">
-                    <dt className="text-[.65rem] text-[#7b857d]">
-                      {t("voltage")}
-                    </dt>
-                    <dd className="metric-number mt-1 text-sm font-bold">
-                      {number.format(device.state?.voltageV ?? 0)} V
-                    </dd>
+                  <strong className="device-directory-power">
+                    {device.state?.powerW == null ? "—" : `${number.format(device.state.powerW)} W`}
+                  </strong>
+                  <div className="device-directory-control">
+                    {device.type === "TELEMETRY_SMART_PLUG" ? (
+                      <span className="text-xs font-bold text-[#0e3545]">{detailText("telemetryOnly")}</span>
+                    ) : (
+                      <PowerToggle
+                        deviceId={device.id}
+                        label={locale === "th" ? `เปิดหรือปิด ${device.name}` : `Toggle power for ${device.name}`}
+                        initialState={Boolean(device.state?.relayState)}
+                        demo={demo}
+                        unavailable={demo && !online}
+                        onConfirmed={() => load(true)}
+                      />
+                    )}
                   </div>
-                  <div className="rounded-xl border border-[#e5ebe6] p-2">
-                    <dt className="text-[.65rem] text-[#7b857d]">
-                      {t("current")}
-                    </dt>
-                    <dd className="metric-number mt-1 text-sm font-bold">
-                      {number.format(device.state?.currentA ?? 0)} A
-                    </dd>
-                  </div>
-                  <div className="rounded-xl border border-[#e5ebe6] p-2">
-                    <dt className="text-[.65rem] text-[#7b857d]">
-                      {detailText("power")}
-                    </dt>
-                    <dd className="metric-number mt-1 text-sm font-bold">
-                      {device.state?.powerW == null ? "—" : number.format(device.state.powerW)} W
-                    </dd>
-                  </div>
-                </dl>
-                <div className="mt-4 flex items-center gap-2 text-[.68rem] text-[#7c867e]">
-                  <Activity size={13} />
-                  {simulated ? t("simulatorReady") : t("waitingForDevice")}
-                </div>
-              </article>
-            );
-          })}
+                </li>
+              );
+            })}
+          </ul>
         </section>
       ) : null}
     </main>
