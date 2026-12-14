@@ -33,10 +33,12 @@ export function AssistantVoice({ disabled, onTranscript, onListening, onUseKeybo
   const t = useTranslations("Assistant");
   const locale = useLocale();
   const session = useRef<Recognition | null>(null);
+  const startTimer = useRef<number | undefined>(undefined);
   const [status, setStatus] = useState<"idle" | "starting" | "listening" | "processing">("idle");
   const [notice, setNotice] = useState("");
 
   useEffect(() => () => {
+    window.clearTimeout(startTimer.current);
     const active = session.current;
     session.current = null;
     if (active) {
@@ -63,6 +65,7 @@ export function AssistantVoice({ disabled, onTranscript, onListening, onUseKeybo
     }
 
     const finish = () => {
+      window.clearTimeout(startTimer.current);
       session.current = null;
       setStatus("idle");
       onListening(false);
@@ -71,7 +74,10 @@ export function AssistantVoice({ disabled, onTranscript, onListening, onUseKeybo
     recognition.continuous = false;
     recognition.interimResults = false;
     recognition.onstart = () => {
-      if (session.current === recognition) setStatus("listening");
+      if (session.current === recognition) {
+        window.clearTimeout(startTimer.current);
+        setStatus("listening");
+      }
     };
     recognition.onresult = event => {
       if (session.current !== recognition) return;
@@ -99,6 +105,12 @@ export function AssistantVoice({ disabled, onTranscript, onListening, onUseKeybo
     setNotice("");
     setStatus("starting");
     onListening(true);
+    startTimer.current = window.setTimeout(() => {
+      if (session.current !== recognition) return;
+      finish();
+      recognition.abort();
+      setNotice(t("speechStartTimeout"));
+    }, 30_000);
     try {
       recognition.start();
     } catch {
@@ -110,6 +122,7 @@ export function AssistantVoice({ disabled, onTranscript, onListening, onUseKeybo
   function stop() {
     const active = session.current;
     if (!active) return;
+    window.clearTimeout(startTimer.current);
     setStatus("processing");
     try {
       active.stop();

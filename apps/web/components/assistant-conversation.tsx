@@ -101,7 +101,11 @@ export function AssistantConversation({ disabled, onListening, onTurn }: {
       recognition.continuous = false;
       recognition.interimResults = false;
       const active = () => session.current === current && current.recognition === recognition;
-      recognition.onstart = () => { if (active()) setPhase("listening"); };
+      recognition.onstart = () => {
+        if (!active()) return;
+        window.clearTimeout(current.timer);
+        setPhase("listening");
+      };
       recognition.onresult = event => {
         if (!active()) return;
         transcript = Array.from(event.results, result => result[0]?.transcript ?? "").join(" ").trim();
@@ -134,6 +138,9 @@ export function AssistantConversation({ disabled, onListening, onTurn }: {
         setPhase("processing");
         void respond(transcript);
       };
+      current.timer = window.setTimeout(() => {
+        if (active()) stop(t("speechStartTimeout"));
+      }, 30_000);
       try {
         recognition.start();
       } catch {
