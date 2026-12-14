@@ -201,9 +201,11 @@ export function EnergyAssistant({ demo, embedded = false, entryMode, onPoseChang
           intent = normalized;
         }
       } catch {
-        tell(t("interpretUnavailable"));
-        setPose("speaking");
-        return;
+        if (intent.kind !== "unsupported") {
+          tell(t("interpretUnavailable"));
+          setPose("speaking");
+          return;
+        }
       } finally {
         performance.measure("ruan-assistant-interpret", { start: started });
         running.current = false;
@@ -211,7 +213,7 @@ export function EnergyAssistant({ demo, embedded = false, entryMode, onPoseChang
       }
     }
     setClarification(undefined);
-    if (!demo && !liveEnabled && intent.kind !== "load" && intent.kind !== "device-count") {
+    if (!demo && !liveEnabled && intent.kind !== "load" && intent.kind !== "device-count" && intent.kind !== "unsupported") {
       setPose("speaking");
       tell(t("liveReadOnly"));
       return;
@@ -226,7 +228,8 @@ export function EnergyAssistant({ demo, embedded = false, entryMode, onPoseChang
 
     switch (intent.kind) {
       case "device-count":
-      case "load": {
+      case "load":
+      case "unsupported": {
         const requestedHome = home.id;
         running.current = true;
         setSaving(true);
@@ -237,16 +240,20 @@ export function EnergyAssistant({ demo, embedded = false, entryMode, onPoseChang
             .map((device) => ({ ...device, name: deviceDisplayName(device) }));
           setDevices(latest);
           const inHome = latest.filter(device => device.homeId === requestedHome);
-          const online = inHome.filter(device => device.state?.connectionStatus === "ONLINE");
-          const readings = online.filter(device => device.state?.powerW != null);
-          if (intent.kind === "device-count") {
-            tell(t(intent.onlineOnly ? "statusReply" : "deviceCountReply", { online: online.length, total: inHome.length }));
-          } else if (!readings.length) {
-            tell(t("noReadings"));
-          } else {
-            const watts = readings.reduce((sum, device) => sum + (device.state?.powerW ?? 0), 0);
-            tell(t("loadReply", { value: watts, count: readings.length }));
-          }
+          const details = await Promise.all(inHome.slice(0, 10).map(device =>
+            apiRequest<Record<string, unknown>>(`/v1/devices/${device.id}`, { cache: "no-store" }).catch(() => null)
+          ));
+          const context = JSON.stringify({ home: home.name, demo, capturedAt: new Date().toISOString(), devices: inHome.slice(0, 10).map((device, index) => ({
+            name: device.name, room: device.room?.name ?? null, type: device.type, state: device.state,
+            frequencyHz: details[index]?.frequencyHz ?? null, powerFactor: details[index]?.powerFactor ?? null,
+            phaseRelation: details[index]?.phaseRelation ?? null, reactiveMagnitudeVar: details[index]?.reactiveMagnitudeVar ?? null,
+            sessionEnergyKwh: details[index]?.sessionEnergyKwh ?? null, measurementReceivedAt: details[index]?.measurementReceivedAt ?? null
+          })) });
+          const history = messages.slice(-6).map(({ speaker, text: content }) => ({ speaker, text: content.slice(0, 1000) }));
+          const result = await apiRequest<{ answer: string }>("/v1/assistant/answer", {
+            method: "POST", body: JSON.stringify({ text: phrase, locale: locale === "th" ? "th" : "en", context, history })
+          });
+          tell(result.answer);
         } catch {
           tell(t("requestFailed"));
         } finally {
@@ -268,10 +275,9 @@ export function EnergyAssistant({ demo, embedded = false, entryMode, onPoseChang
         break;
       case "no-device":
       case "bad-time":
-      case "unsupported":
         setDraft(undefined);
         setPose("speaking");
-        tell(t(intent.kind === "no-device" ? "noDevice" : intent.kind === "bad-time" ? "badTime" : "unsupported"));
+        tell(t(intent.kind === "no-device" ? "noDevice" : "badTime"));
         break;
     }
   }
